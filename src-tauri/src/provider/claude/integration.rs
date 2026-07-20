@@ -65,6 +65,8 @@ pub enum ClaudeIntegrationError {
     MetadataMismatch,
     #[error("Claude integration storage operation failed")]
     Storage,
+    #[error("Claude integration settings were concurrently modified")]
+    ConcurrentModification,
 }
 
 impl From<io::Error> for ClaudeIntegrationError {
@@ -187,7 +189,13 @@ pub fn install_collector(
 ) -> Result<InstallOutcome, ClaudeIntegrationError> {
     reject_symlink(&paths.settings_path)?;
     let managed_command = managed_collector_command(&paths.executable_path)?;
-    let mut settings = read_settings_or_empty(&paths.settings_path)?;
+
+    // Acquire exclusive cross-process lock before any read.
+    let _lock = acquire_lock(&paths.app_data_dir)?;
+
+    // Read the raw bytes so we can CAS-check them before the final write.
+    let settings_bytes_before = read_raw_or_empty(&paths.settings_path)?;
+    let mut settings = parse_settings_bytes(&settings_bytes_before)?;
 
     if paths.metadata_path.exists() {
         let metadata = read_metadata(paths)?;
@@ -205,6 +213,8 @@ pub fn install_collector(
                 metadata.previous_type_absent,
             )?;
             object.insert("statusLine".to_owned(), managed_status_line);
+            // CAS: verify settings.json has not changed since our initial read.
+            cas_check_settings(&paths.settings_path, &settings_bytes_before)?;
             atomic_write_json(&paths.settings_path, &settings)?;
             return Ok(InstallOutcome::Installed);
         }
@@ -263,6 +273,9 @@ pub fn install_collector(
         previous_type_absent,
     };
 
+    // CAS: verify settings.json has not changed since our initial read.
+    cas_check_settings(&paths.settings_path, &settings_bytes_before)?;
+
     // Metadata is durable before Claude can observe the managed command. If the
     // settings write fails, the retained metadata makes the partial install auditable.
     atomic_write_json(&paths.metadata_path, &metadata)?;
@@ -274,6 +287,10 @@ pub fn restore_collector(
     paths: &ClaudeIntegrationPaths,
 ) -> Result<RestoreOutcome, ClaudeIntegrationError> {
     reject_symlink(&paths.settings_path)?;
+
+    // Acquire exclusive cross-process lock before any read.
+    let _lock = acquire_lock(&paths.app_data_dir)?;
+
     if !paths.metadata_path.exists() {
         return Ok(RestoreOutcome::NotInstalled);
     }
@@ -742,6 +759,51 @@ fn managed_status_line(
         ]))),
         Some(_) => Err(ClaudeIntegrationError::UnsupportedSettings),
     }
+}
+
+/// Acquire an exclusive cross-process lock file in `app_data_dir`.
+/// The returned `File` holds the lock for as long as it is live (RAII).
+fn acquire_lock(app_data_dir: &Path) -> Result<File, ClaudeIntegrationError> {
+    fs::create_dir_all(app_data_dir).map_err(|_| ClaudeIntegrationError::Storage)?;
+    let lock_path = app_data_dir.join("claude-collector.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|_| ClaudeIntegrationError::Storage)?;
+    file.lock_exclusive()
+        .map_err(|_| ClaudeIntegrationError::Storage)?;
+    Ok(file)
+}
+
+/// Read raw bytes of `settings.json`, returning an empty `Vec` if the file
+/// does not exist. Used for the CAS snapshot captured before any computation.
+fn read_raw_or_empty(path: &Path) -> Result<Vec<u8>, ClaudeIntegrationError> {
+    Ok(read_capped(path, MAX_SETTINGS_BYTES)?.unwrap_or_default())
+}
+
+/// Parse settings from the raw bytes previously read by `read_raw_or_empty`.
+fn parse_settings_bytes(bytes: &[u8]) -> Result<Value, ClaudeIntegrationError> {
+    if bytes.is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|_| ClaudeIntegrationError::Malformed)?;
+    if !value.is_object() {
+        return Err(ClaudeIntegrationError::UnsupportedSettings);
+    }
+    Ok(value)
+}
+
+/// CAS check: re-read `settings.json` and compare bytes to `before`.
+/// Returns `Err(ConcurrentModification)` if the bytes differ.
+fn cas_check_settings(path: &Path, before: &[u8]) -> Result<(), ClaudeIntegrationError> {
+    let now = read_capped(path, MAX_SETTINGS_BYTES)?.unwrap_or_default();
+    if now != before {
+        return Err(ClaudeIntegrationError::ConcurrentModification);
+    }
+    Ok(())
 }
 
 fn read_settings_or_empty(path: &Path) -> Result<Value, ClaudeIntegrationError> {

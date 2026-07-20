@@ -737,9 +737,18 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), ClaudeI
         .as_file_mut()
         .sync_all()
         .map_err(|_| ClaudeIntegrationError::Storage)?;
-    temporary
-        .persist(path)
-        .map_err(|_| ClaudeIntegrationError::Storage)?;
+    let mut attempts = 0;
+    loop {
+        match temporary.persist(path) {
+            Ok(_) => break,
+            Err(error) if attempts < 20 => {
+                temporary = error.file;
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(_) => return Err(ClaudeIntegrationError::Storage),
+        }
+    }
     sync_parent(parent);
     Ok(())
 }

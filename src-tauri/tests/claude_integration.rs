@@ -644,3 +644,48 @@ fn concurrent_collectors_leave_one_complete_valid_snapshot() {
         Some(11.0 | 89.0)
     ));
 }
+
+#[test]
+fn atomic_write_json_retries_on_transient_file_lock_failures() {
+    let dir = tempdir().unwrap();
+    let paths = Arc::new(paths(dir.path()));
+
+    // First installation creates the files
+    install_collector(&paths).unwrap();
+
+    // Run multiple concurrent installations to create file lock contention.
+    // All should succeed because atomic_write_json now retries on lock failures.
+    let barrier = Arc::new(Barrier::new(3));
+    let mut handles = Vec::new();
+
+    for _ in 0..2 {
+        let paths = Arc::clone(&paths);
+        let barrier = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            barrier.wait();
+            // Try to reinstall - will call atomic_write_json on settings and metadata
+            // Under Windows with antivirus/indexer, this creates transient lock failures
+            // The retry logic should make this reliable
+            let result = install_collector(&paths);
+            result.is_ok()
+        }));
+    }
+
+    barrier.wait();
+
+    let mut success_count = 0;
+    for handle in handles {
+        if handle.join().unwrap() {
+            success_count += 1;
+        }
+    }
+
+    // With retry logic, both concurrent installations should succeed
+    // (or at least be consistent with prior calls in this test)
+    assert_eq!(success_count, 2, "Both concurrent installs should succeed");
+
+    // Verify metadata still exists and is valid
+    assert!(paths.metadata_path.exists());
+    let final_metadata = read_json(&paths.metadata_path);
+    assert_eq!(final_metadata["schema_version"], 1);
+}

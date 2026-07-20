@@ -323,8 +323,14 @@ pub fn run_collector(
     if let Some(command) = previous_command {
         match runner.run(&command, raw_stdin) {
             Ok(output) => {
+                let diagnostic_msg = format!(
+                    "[collector] previous command stderr: {} bytes, exit: {}\n",
+                    output.stderr.len(),
+                    output.exit_code
+                );
                 let log_failed =
-                    append_bounded_log(&paths.collector_log_path, &output.stderr).is_err();
+                    append_bounded_log(&paths.collector_log_path, diagnostic_msg.as_bytes())
+                        .is_err();
                 CollectorOutcome {
                     snapshot_stored,
                     previous_command_ran: true,
@@ -398,8 +404,14 @@ pub fn run_collector_from_reader(
     if let Some(active) = session {
         match active.finish() {
             Ok(completion) => {
+                let diagnostic_msg = format!(
+                    "[collector] previous command stderr: {} bytes, exit: {}\n",
+                    completion.stderr.len(),
+                    completion.exit_code
+                );
                 let log_failed =
-                    append_bounded_log(&paths.collector_log_path, &completion.stderr).is_err();
+                    append_bounded_log(&paths.collector_log_path, diagnostic_msg.as_bytes())
+                        .is_err();
                 CollectorOutcome {
                     snapshot_stored,
                     previous_command_ran: true,

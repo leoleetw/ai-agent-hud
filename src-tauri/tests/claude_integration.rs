@@ -314,9 +314,10 @@ fn collector_stores_reduced_snapshot_and_passthrough_is_byte_exact() {
     let snapshot = read_json(&paths.app_data_dir.join("providers/claude.json"));
     assert_eq!(snapshot["provider_id"], "claude");
     assert!(snapshot.get("session_id").is_none());
+    let log_content = fs::read_to_string(&paths.collector_log_path).unwrap();
     assert_eq!(
-        fs::read_to_string(&paths.collector_log_path).unwrap(),
-        "child warning"
+        log_content,
+        "[collector] previous command stderr: 13 bytes, exit: 23\n"
     );
 }
 
@@ -459,7 +460,11 @@ fn collector_log_at_exact_cap_is_rotated_before_append() {
 
     run_collector(&paths, b"invalid", &runner);
 
-    assert_eq!(fs::read(&paths.collector_log_path).unwrap(), b"new");
+    let log_content = fs::read_to_string(&paths.collector_log_path).unwrap();
+    assert_eq!(
+        log_content,
+        "[collector] previous command stderr: 3 bytes, exit: 0\n"
+    );
 }
 
 #[test]
@@ -688,4 +693,110 @@ fn atomic_write_json_retries_on_transient_file_lock_failures() {
     assert!(paths.metadata_path.exists());
     let final_metadata = read_json(&paths.metadata_path);
     assert_eq!(final_metadata["schema_version"], 1);
+}
+
+#[test]
+fn collector_log_does_not_contain_raw_stderr_bytes() {
+    let dir = tempdir().unwrap();
+    let paths = paths(dir.path());
+    fs::create_dir_all(paths.settings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &paths.settings_path,
+        br#"{"statusLine":{"type":"command","command":"old & exact"}}"#,
+    )
+    .unwrap();
+    install_collector(&paths).unwrap();
+
+    // Create raw stderr with arbitrary bytes that should NOT appear in the log
+    let arbitrary_stderr = b"secret stderr data with sensitive info\x00\xff\x01\x02";
+    let runner = RecordingRunner::returning(Vec::new(), arbitrary_stderr.to_vec(), 42);
+
+    let outcome = run_collector(
+        &paths,
+        include_bytes!("fixtures/claude-statusline.json"),
+        &runner,
+    );
+
+    assert!(outcome.previous_command_ran);
+    let log_content = fs::read_to_string(&paths.collector_log_path).unwrap();
+
+    // Verify the raw stderr is NOT in the log
+    assert!(!log_content.contains("secret stderr"));
+    assert!(!log_content.contains("sensitive info"));
+
+    // Verify the log contains the diagnostic message with byte count and exit code
+    assert!(log_content.contains("bytes"));
+    assert!(log_content.contains("exit"));
+    assert!(log_content.contains("42"));
+}
+
+#[test]
+fn streaming_collector_log_does_not_contain_raw_stderr_bytes() {
+    let dir = tempdir().unwrap();
+    let paths = paths(dir.path());
+    fs::create_dir_all(paths.settings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &paths.settings_path,
+        br#"{"statusLine":{"type":"command","command":"previous"}}"#,
+    )
+    .unwrap();
+    install_collector(&paths).unwrap();
+
+    let arbitrary_stderr = b"another secret message";
+    let exit_code = 17;
+
+    struct FixedStderrRunner {
+        stderr: Vec<u8>,
+        exit_code: i32,
+    }
+
+    impl StreamingCommandRunner for FixedStderrRunner {
+        fn start(&self, _command: &str) -> std::io::Result<Box<dyn StreamingCommandSession>> {
+            Ok(Box::new(FixedStderrSession {
+                stderr: self.stderr.clone(),
+                exit_code: self.exit_code,
+            }))
+        }
+    }
+
+    struct FixedStderrSession {
+        stderr: Vec<u8>,
+        exit_code: i32,
+    }
+
+    impl StreamingCommandSession for FixedStderrSession {
+        fn write_stdin(&mut self, _bytes: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn finish(self: Box<Self>) -> std::io::Result<PreviousCommandCompletion> {
+            Ok(PreviousCommandCompletion {
+                stderr: self.stderr,
+                exit_code: self.exit_code,
+            })
+        }
+    }
+
+    let runner = FixedStderrRunner {
+        stderr: arbitrary_stderr.to_vec(),
+        exit_code,
+    };
+
+    let outcome = run_collector_from_reader(
+        &paths,
+        &mut Cursor::new(include_bytes!("fixtures/claude-statusline.json")),
+        &runner,
+    );
+
+    assert!(outcome.previous_command_ran);
+    let log_content = fs::read_to_string(&paths.collector_log_path).unwrap();
+
+    // Verify the raw stderr is NOT in the log
+    assert!(!log_content.contains("another secret"));
+    assert!(!log_content.contains("message"));
+
+    // Verify the log contains the diagnostic message with byte count and exit code
+    assert!(log_content.contains("bytes"));
+    assert!(log_content.contains("exit"));
+    assert!(log_content.contains("17"));
 }

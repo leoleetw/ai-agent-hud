@@ -1,6 +1,14 @@
 export type LimitKind = "five_hour" | "weekly";
 
-export type ProviderStatus = "ready" | "not_installed" | "unavailable" | "stale";
+export type ProviderStatus =
+  | "ready"
+  | "waiting_for_data"
+  | "stale"
+  | "not_installed"
+  | "auth_expired"
+  | "unavailable"
+  | "parse_failed"
+  | "disabled";
 
 export interface UsageLimit {
   readonly kind: LimitKind;

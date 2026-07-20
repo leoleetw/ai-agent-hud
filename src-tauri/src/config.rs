@@ -290,9 +290,11 @@ mod tests {
         let store = ConfigStore::new(dir.path());
         store.save(&AppConfig::default()).unwrap();
 
-        let mut changed = AppConfig::default();
-        changed.refresh_interval_secs = 60;
-        changed.opacity_percent = 20;
+        let mut changed = AppConfig {
+            refresh_interval_secs: 60,
+            opacity_percent: 20,
+            ..AppConfig::default()
+        };
         changed.provider_preferences.swap(0, 2);
         store.save(&changed).unwrap();
 
@@ -302,8 +304,10 @@ mod tests {
     #[test]
     fn semantic_invalid_config_is_backed_up() {
         let dir = tempfile::tempdir().unwrap();
-        let mut invalid = AppConfig::default();
-        invalid.opacity_percent = 0;
+        let invalid = AppConfig {
+            opacity_percent: 0,
+            ..AppConfig::default()
+        };
         std::fs::write(
             dir.path().join("config.json"),
             serde_json::to_vec(&invalid).unwrap(),
@@ -338,19 +342,25 @@ mod tests {
     #[test]
     fn validation_rejects_unsupported_values_and_provider_ids() {
         for refresh_interval_secs in [0, 21, 121] {
-            let mut invalid = AppConfig::default();
-            invalid.refresh_interval_secs = refresh_interval_secs;
+            let invalid = AppConfig {
+                refresh_interval_secs,
+                ..AppConfig::default()
+            };
             assert!(invalid.validate().is_err());
         }
 
         for opacity_percent in [0, 19, 101] {
-            let mut invalid = AppConfig::default();
-            invalid.opacity_percent = opacity_percent;
+            let invalid = AppConfig {
+                opacity_percent,
+                ..AppConfig::default()
+            };
             assert!(invalid.validate().is_err());
         }
 
-        let mut wrong_version = AppConfig::default();
-        wrong_version.schema_version = 2;
+        let wrong_version = AppConfig {
+            schema_version: 2,
+            ..AppConfig::default()
+        };
         assert!(wrong_version.validate().is_err());
 
         let mut empty_id = AppConfig::default();

@@ -929,3 +929,36 @@ fn reject_symlink(path: &Path) -> Result<(), ClaudeIntegrationError> {
         Err(_) => Err(ClaudeIntegrationError::Storage),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::NamedTempFile;
+
+    /// Unit test: `cas_check_settings` returns `Ok(())` when the file bytes match the
+    /// snapshot, and `Err(ConcurrentModification)` when an external writer has changed
+    /// the file between the initial read and the CAS re-read.
+    #[test]
+    fn cas_check_detects_externally_modified_bytes() {
+        let mut tmp = NamedTempFile::new().expect("temp file must be created");
+        tmp.write_all(b"original").expect("write must succeed");
+        tmp.flush().expect("flush must succeed");
+
+        // Matching bytes — no concurrent modification.
+        assert!(
+            cas_check_settings(tmp.path(), b"original").is_ok(),
+            "cas_check_settings must return Ok when bytes are unchanged"
+        );
+
+        // Overwrite the file externally (bypasses any advisory lock).
+        fs::write(tmp.path(), b"changed").expect("external write must succeed");
+
+        // Mismatched bytes — must return ConcurrentModification.
+        let result = cas_check_settings(tmp.path(), b"original");
+        assert!(
+            matches!(result, Err(ClaudeIntegrationError::ConcurrentModification)),
+            "cas_check_settings must return ConcurrentModification when bytes differ; got: {:?}",
+            result
+        );
+    }
+}

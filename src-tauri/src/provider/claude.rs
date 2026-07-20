@@ -206,46 +206,49 @@ impl ClaudeSnapshotStore {
             .open(&lock_path)?;
         lock_file.lock_exclusive()?;
 
-        // CAS: while holding the lock, check whether the existing snapshot is strictly newer.
-        if let Ok(Some(existing)) = self.load() {
-            let existing_observed = existing
-                .observed_at
-                .as_deref()
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
-            let new_observed = snapshot
-                .observed_at
-                .as_deref()
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
-            if let (Some(existing_ts), Some(new_ts)) = (existing_observed, new_observed) {
-                if existing_ts > new_ts {
-                    // Existing snapshot is strictly newer — do not overwrite.
-                    let _ = lock_file.unlock();
-                    return Ok(());
+        // All fallible work is done inside this closure so we can unconditionally
+        // call `lock_file.unlock()` after it returns, regardless of success or failure.
+        // This gives a single, consistent unlock point for every exit path.
+        let result = (|| -> Result<(), ClaudeSnapshotError> {
+            // CAS: while holding the lock, check whether the existing snapshot is strictly newer.
+            if let Ok(Some(existing)) = self.load() {
+                let existing_observed = existing
+                    .observed_at
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+                let new_observed = snapshot
+                    .observed_at
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+                if let (Some(existing_ts), Some(new_ts)) = (existing_observed, new_observed) {
+                    if existing_ts > new_ts {
+                        // Existing snapshot is strictly newer — do not overwrite.
+                        return Ok(());
+                    }
                 }
             }
-        }
 
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(temporary.as_file_mut(), snapshot)?;
-        temporary.as_file_mut().flush()?;
-        temporary.as_file_mut().sync_all()?;
-        let mut attempts = 0;
-        loop {
-            match temporary.persist(&self.path) {
-                Ok(_) => break,
-                Err(error) if attempts < 20 => {
-                    temporary = error.file;
-                    attempts += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-                Err(_) => {
-                    let _ = lock_file.unlock();
-                    return Err(ClaudeSnapshotError::Storage);
+            let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+            serde_json::to_writer(temporary.as_file_mut(), snapshot)?;
+            temporary.as_file_mut().flush()?;
+            temporary.as_file_mut().sync_all()?;
+            let mut attempts = 0;
+            loop {
+                match temporary.persist(&self.path) {
+                    Ok(_) => return Ok(()),
+                    Err(error) if attempts < 20 => {
+                        temporary = error.file;
+                        attempts += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    Err(_) => return Err(ClaudeSnapshotError::Storage),
                 }
             }
-        }
+        })();
+
+        // Unconditionally release the lock — covers every exit path above.
         let _ = lock_file.unlock();
-        Ok(())
+        result
     }
 
     pub fn load(&self) -> Result<Option<ProviderSnapshot>, ClaudeSnapshotError> {

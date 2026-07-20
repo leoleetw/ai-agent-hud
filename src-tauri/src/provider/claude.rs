@@ -17,6 +17,9 @@ use crate::{
     supervisor::Supervisor,
 };
 
+mod integration;
+pub use integration::*;
+
 const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
 const STALE_AFTER: Duration = Duration::minutes(30);
 
@@ -195,9 +198,18 @@ impl ClaudeSnapshotStore {
         serde_json::to_writer(temporary.as_file_mut(), snapshot)?;
         temporary.as_file_mut().flush()?;
         temporary.as_file_mut().sync_all()?;
-        temporary
-            .persist(&self.path)
-            .map_err(|_| ClaudeSnapshotError::Storage)?;
+        let mut attempts = 0;
+        loop {
+            match temporary.persist(&self.path) {
+                Ok(_) => break,
+                Err(error) if attempts < 20 => {
+                    temporary = error.file;
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Err(_) => return Err(ClaudeSnapshotError::Storage),
+            }
+        }
         Ok(())
     }
 

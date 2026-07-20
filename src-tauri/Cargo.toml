@@ -15,7 +15,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["alloc", "clock"] }
+fs2 = "0.4"
 notify = "8"
+sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }

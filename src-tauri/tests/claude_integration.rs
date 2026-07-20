@@ -800,3 +800,160 @@ fn streaming_collector_log_does_not_contain_raw_stderr_bytes() {
     assert!(log_content.contains("exit"));
     assert!(log_content.contains("17"));
 }
+
+// QR-4: Validate existing statusLine type in install/restore
+
+#[test]
+fn install_with_env_type_returns_unsupported_settings() {
+    let dir = tempdir().unwrap();
+    let paths = paths(dir.path());
+    fs::create_dir_all(paths.settings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &paths.settings_path,
+        serde_json::to_vec(&json!({
+            "statusLine": {"type": "env", "variable": "MY_STATUS"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let result = install_collector(&paths);
+    assert!(
+        result.is_err(),
+        "expected Err for statusLine with type=env, got {:?}",
+        result
+    );
+    // metadata must NOT have been created (no partial install)
+    assert!(!paths.metadata_path.exists());
+}
+
+#[test]
+fn install_with_no_type_inserts_command_type_and_sets_previous_type_absent() {
+    let dir = tempdir().unwrap();
+    let paths = paths(dir.path());
+    fs::create_dir_all(paths.settings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &paths.settings_path,
+        serde_json::to_vec(&json!({
+            "statusLine": {"command": "old-cmd", "padding": 2}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        install_collector(&paths).unwrap(),
+        InstallOutcome::Installed
+    );
+
+    let settings = read_json(&paths.settings_path);
+    assert_eq!(
+        settings["statusLine"]["type"], "command",
+        "managed statusLine must have type=command when original had none"
+    );
+    assert_eq!(
+        settings["statusLine"]["command"],
+        managed_collector_command(&paths.executable_path).unwrap()
+    );
+    assert_eq!(settings["statusLine"]["padding"], 2);
+
+    let metadata = read_json(&paths.metadata_path);
+    assert_eq!(
+        metadata["previous_type_absent"], true,
+        "previous_type_absent must be true when original lacked type"
+    );
+}
+
+#[test]
+fn restore_after_no_type_install_removes_type_from_restored_statusline() {
+    let dir = tempdir().unwrap();
+    let paths = paths(dir.path());
+    fs::create_dir_all(paths.settings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &paths.settings_path,
+        serde_json::to_vec(&json!({
+            "statusLine": {"command": "old-cmd", "padding": 2}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    install_collector(&paths).unwrap();
+    assert_eq!(restore_collector(&paths).unwrap(), RestoreOutcome::Restored);
+
+    let restored = read_json(&paths.settings_path);
+    assert_eq!(
+        restored["statusLine"]["command"], "old-cmd",
+        "command must be restored to original"
+    );
+    assert_eq!(restored["statusLine"]["padding"], 2);
+    assert!(
+        restored["statusLine"].get("type").is_none() || restored["statusLine"]["type"].is_null(),
+        "type must be removed from restored statusLine (was absent before install)"
+    );
+    assert!(!paths.metadata_path.exists());
+}
+
+#[test]
+fn install_with_command_type_is_normal_flow_no_regression() {
+    let dir = tempdir().unwrap();
+    let paths = paths(dir.path());
+    fs::create_dir_all(paths.settings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &paths.settings_path,
+        serde_json::to_vec(&json!({
+            "statusLine": {"type": "command", "command": "my-previous-cmd", "padding": 5}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        install_collector(&paths).unwrap(),
+        InstallOutcome::Installed
+    );
+
+    let settings = read_json(&paths.settings_path);
+    assert_eq!(settings["statusLine"]["type"], "command");
+    assert_eq!(
+        settings["statusLine"]["command"],
+        managed_collector_command(&paths.executable_path).unwrap()
+    );
+    assert_eq!(settings["statusLine"]["padding"], 5);
+
+    let metadata = read_json(&paths.metadata_path);
+    // previous_type_absent should be false (or absent/default) when type was "command"
+    assert!(
+        !metadata["previous_type_absent"].as_bool().unwrap_or(false),
+        "previous_type_absent must be false when type was already command"
+    );
+}
+
+#[test]
+fn restore_where_user_changed_type_to_env_returns_user_modified() {
+    let dir = tempdir().unwrap();
+    let paths = paths(dir.path());
+    fs::create_dir_all(paths.settings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &paths.settings_path,
+        serde_json::to_vec(&json!({
+            "statusLine": {"type": "command", "command": "my-previous-cmd"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    install_collector(&paths).unwrap();
+
+    // Simulate user changing the type after install (but keeping the managed command)
+    let mut settings = read_json(&paths.settings_path);
+    settings["statusLine"]["type"] = json!("env");
+    fs::write(&paths.settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+    assert_eq!(
+        restore_collector(&paths).unwrap(),
+        RestoreOutcome::UserModified
+    );
+    // metadata must still exist (not cleaned up)
+    assert!(paths.metadata_path.exists());
+}

@@ -153,6 +153,11 @@ struct IntegrationMetadata {
     previous_status_line: Option<Value>,
     managed_settings_hash: String,
     installed_at: String,
+    /// True when the previous statusLine object had no `type` field.
+    /// On restore, `type` is removed from the restored object to match
+    /// the original state.
+    #[serde(default)]
+    previous_type_absent: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,8 +199,11 @@ pub fn install_collector(
             let object = settings
                 .as_object_mut()
                 .ok_or(ClaudeIntegrationError::UnsupportedSettings)?;
-            let managed_status_line =
-                managed_status_line(object.get("statusLine").cloned(), &metadata.managed_command)?;
+            let managed_status_line = managed_status_line(
+                object.get("statusLine").cloned(),
+                &metadata.managed_command,
+                metadata.previous_type_absent,
+            )?;
             object.insert("statusLine".to_owned(), managed_status_line);
             atomic_write_json(&paths.settings_path, &settings)?;
             return Ok(InstallOutcome::Installed);
@@ -207,17 +215,41 @@ pub fn install_collector(
         .as_object_mut()
         .ok_or(ClaudeIntegrationError::UnsupportedSettings)?;
     let previous_status_line = settings_object.get("statusLine").cloned();
-    let previous_command = match previous_status_line.as_ref() {
-        None => None,
-        Some(Value::Object(object)) => match object.get("command") {
-            Some(Value::String(command)) => Some(command.clone()),
-            Some(_) => return Err(ClaudeIntegrationError::UnsupportedSettings),
-            None => None,
-        },
+
+    // Determine previous_command and whether the type field was absent.
+    // Reject any existing statusLine whose type is present but is not "command".
+    let (previous_command, previous_type_absent) = match previous_status_line.as_ref() {
+        None => (None, false),
+        Some(Value::Object(object)) => {
+            // Validate the type field before doing anything else.
+            match object.get("type") {
+                Some(Value::String(t)) if t == "command" => {
+                    // type is "command" — normal path
+                }
+                Some(Value::String(_)) | Some(_) => {
+                    // type is present and not "command" — refuse
+                    return Err(ClaudeIntegrationError::UnsupportedSettings);
+                }
+                None => {
+                    // type absent — we will insert it; record the fact
+                }
+            }
+            let type_absent = !object.contains_key("type");
+            let prev_cmd = match object.get("command") {
+                Some(Value::String(command)) => Some(command.clone()),
+                Some(_) => return Err(ClaudeIntegrationError::UnsupportedSettings),
+                None => None,
+            };
+            (prev_cmd, type_absent)
+        }
         Some(_) => return Err(ClaudeIntegrationError::UnsupportedSettings),
     };
 
-    let managed_status_line = managed_status_line(previous_status_line.clone(), &managed_command)?;
+    let managed_status_line = managed_status_line(
+        previous_status_line.clone(),
+        &managed_command,
+        previous_type_absent,
+    )?;
     settings_object.insert("statusLine".to_owned(), managed_status_line.clone());
 
     let metadata = IntegrationMetadata {
@@ -228,6 +260,7 @@ pub fn install_collector(
         previous_status_line,
         managed_settings_hash: hash_value(&managed_status_line)?,
         installed_at: DateTime::<Utc>::from(SystemTime::now()).to_rfc3339(),
+        previous_type_absent,
     };
 
     // Metadata is durable before Claude can observe the managed command. If the
@@ -255,6 +288,10 @@ pub fn restore_collector(
     if current_command(&settings) != Some(metadata.managed_command.as_str()) {
         return Ok(RestoreOutcome::UserModified);
     }
+    // Also verify the user has not changed the type away from "command" after install.
+    if current_type(&settings) != Some("command") {
+        return Ok(RestoreOutcome::UserModified);
+    }
 
     if metadata.state == MetadataState::Installed {
         metadata.state = MetadataState::Restoring;
@@ -278,6 +315,11 @@ pub fn restore_collector(
                     status_line.remove("command");
                 }
                 Some(_) => return Err(ClaudeIntegrationError::MetadataMismatch),
+            }
+            // If the original statusLine had no type, remove the type we inserted
+            // during install so the restored object matches the original.
+            if metadata.previous_type_absent {
+                status_line.remove("type");
             }
         }
         None => {
@@ -606,6 +648,14 @@ fn current_command(settings: &Value) -> Option<&str> {
         .as_str()
 }
 
+fn current_type(settings: &Value) -> Option<&str> {
+    settings
+        .get("statusLine")?
+        .as_object()?
+        .get("type")?
+        .as_str()
+}
+
 fn validate_metadata(
     metadata: &IntegrationMetadata,
     expected_command: &str,
@@ -636,6 +686,7 @@ fn validate_metadata(
     let expected_status_line = managed_status_line(
         metadata.previous_status_line.clone(),
         &metadata.managed_command,
+        metadata.previous_type_absent,
     )?;
     if hash_value(&expected_status_line)? != metadata.managed_settings_hash {
         return Err(ClaudeIntegrationError::MetadataMismatch);
@@ -666,13 +717,22 @@ fn previous_settings_match(settings: &Value, metadata: &IntegrationMetadata) -> 
     }
 }
 
+/// Build the managed statusLine object.
+///
+/// `insert_type` controls whether `"type": "command"` should be inserted into
+/// an existing object that originally lacked a `type` field. When the previous
+/// value is `None` (no statusLine at all), `type` is always inserted.
 fn managed_status_line(
     previous: Option<Value>,
     command: &str,
+    insert_type: bool,
 ) -> Result<Value, ClaudeIntegrationError> {
     match previous {
         Some(Value::Object(mut object)) => {
             object.insert("command".to_owned(), Value::String(command.to_owned()));
+            if insert_type {
+                object.insert("type".to_owned(), Value::String("command".to_owned()));
+            }
             Ok(Value::Object(object))
         }
         None => Ok(Value::Object(Map::from_iter([

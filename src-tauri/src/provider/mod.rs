@@ -1,5 +1,7 @@
 use crate::domain::ProviderSnapshot;
 
+pub mod claude;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshMode {
     Poll,
@@ -12,6 +14,8 @@ pub enum AdapterError {
     Unavailable,
     #[error("provider refresh timed out")]
     Timeout,
+    #[error("provider snapshot parse failed")]
+    ParseFailed,
 }
 
 impl AdapterError {
@@ -19,6 +23,7 @@ impl AdapterError {
         match self {
             Self::Unavailable => "provider_unavailable",
             Self::Timeout => "provider_timeout",
+            Self::ParseFailed => "parse_failed",
         }
     }
 }

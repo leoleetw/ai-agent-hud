@@ -1,0 +1,16 @@
+{
+  "version": "1.0.80",
+  "session_id": "must-not-be-retained",
+  "cwd": "/private/project",
+  "transcript_path": "/private/transcript.jsonl",
+  "rate_limits": {
+    "five_hour": {
+      "used_percentage": 63.0,
+      "resets_at": 1784527200
+    },
+    "seven_day": {
+      "used_percentage": 21.5,
+      "resets_at": 1785081600
+    }
+  }
+}

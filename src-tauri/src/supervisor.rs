@@ -432,7 +432,11 @@ async fn apply_refresh(
         },
         Ok(snapshot) => CommitOutcome::Snapshot(snapshot),
         Err(diagnostic_code) => CommitOutcome::Failure {
-            status: ProviderStatus::Unavailable,
+            status: if diagnostic_code == "parse_failed" {
+                ProviderStatus::ParseFailed
+            } else {
+                ProviderStatus::Unavailable
+            },
             diagnostic_code,
         },
     };

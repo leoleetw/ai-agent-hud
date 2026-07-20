@@ -289,6 +289,7 @@ pub fn restore_collector(
         return Ok(RestoreOutcome::UserModified);
     }
     // Also verify the user has not changed the type away from "command" after install.
+    // Safety: execution reaches this check only after command matched, meaning statusLine is an object.
     if current_type(&settings) != Some("command") {
         return Ok(RestoreOutcome::UserModified);
     }

@@ -8,6 +8,7 @@ use std::{
 };
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use fs2::FileExt;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
 use tokio::{sync::oneshot, task::JoinHandle, time::Sleep};
@@ -195,6 +196,35 @@ impl ClaudeSnapshotStore {
         snapshot.validate()?;
         let parent = self.path.parent().ok_or(ClaudeSnapshotError::Storage)?;
         fs::create_dir_all(parent)?;
+
+        // Acquire an exclusive cross-process lock on claude.lock before reading or writing.
+        let lock_path = parent.join("claude.lock");
+        let lock_file = fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        lock_file.lock_exclusive()?;
+
+        // CAS: while holding the lock, check whether the existing snapshot is strictly newer.
+        if let Ok(Some(existing)) = self.load() {
+            let existing_observed = existing
+                .observed_at
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+            let new_observed = snapshot
+                .observed_at
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+            if let (Some(existing_ts), Some(new_ts)) = (existing_observed, new_observed) {
+                if existing_ts > new_ts {
+                    // Existing snapshot is strictly newer — do not overwrite.
+                    let _ = lock_file.unlock();
+                    return Ok(());
+                }
+            }
+        }
+
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
         serde_json::to_writer(temporary.as_file_mut(), snapshot)?;
         temporary.as_file_mut().flush()?;
@@ -208,9 +238,13 @@ impl ClaudeSnapshotStore {
                     attempts += 1;
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
-                Err(_) => return Err(ClaudeSnapshotError::Storage),
+                Err(_) => {
+                    let _ = lock_file.unlock();
+                    return Err(ClaudeSnapshotError::Storage);
+                }
             }
         }
+        let _ = lock_file.unlock();
         Ok(())
     }
 
@@ -587,6 +621,115 @@ mod tests {
         replacement.limits[0].used_percentage = 64.0;
         store.persist(&replacement).unwrap();
         assert_eq!(store.load().unwrap(), Some(replacement));
+    }
+
+    #[test]
+    fn concurrent_persist_newer_wins_over_older() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let dir = tempdir().unwrap();
+        let store = Arc::new(ClaudeSnapshotStore::new(dir.path()).unwrap());
+
+        let now = Utc::now();
+        let older = now - Duration::seconds(1);
+
+        // Build a snapshot for "now" and one for "now - 1s".
+        let make_snapshot = |ts: chrono::DateTime<Utc>| {
+            let ts_str = ts.to_rfc3339();
+            crate::domain::ProviderSnapshot {
+                provider_id: "claude".to_owned(),
+                display_name: "Claude Code".to_owned(),
+                detected: true,
+                enabled: true,
+                version: Some("1".to_owned()),
+                status: crate::domain::ProviderStatus::WaitingForData,
+                limits: Vec::new(),
+                observed_at: Some(ts_str.clone()),
+                collected_at: Some(ts_str),
+                diagnostic_code: None,
+            }
+        };
+
+        let snapshot_now = make_snapshot(now);
+        let snapshot_older = make_snapshot(older);
+
+        let store1 = Arc::clone(&store);
+        let store2 = Arc::clone(&store);
+        let s1 = snapshot_now.clone();
+        let s2 = snapshot_older.clone();
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let b1 = Arc::clone(&barrier);
+        let b2 = Arc::clone(&barrier);
+
+        let h1 = thread::spawn(move || {
+            b1.wait();
+            store1.persist(&s1).unwrap();
+        });
+        let h2 = thread::spawn(move || {
+            b2.wait();
+            store2.persist(&s2).unwrap();
+        });
+        h1.join().unwrap();
+        h2.join().unwrap();
+
+        let stored = store.load().unwrap().unwrap();
+        assert_eq!(
+            stored.observed_at.as_deref(),
+            snapshot_now.observed_at.as_deref(),
+            "the newer snapshot (now) must win"
+        );
+    }
+
+    #[test]
+    fn eight_concurrent_persists_highest_observed_at_wins() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let dir = tempdir().unwrap();
+        let store = Arc::new(ClaudeSnapshotStore::new(dir.path()).unwrap());
+
+        let base = Utc::now();
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+
+        for i in 0_i64..8 {
+            let store_ref = Arc::clone(&store);
+            let b = Arc::clone(&barrier);
+            let ts = base + Duration::seconds(i);
+            let ts_str = ts.to_rfc3339();
+            handles.push(thread::spawn(move || {
+                let snapshot = crate::domain::ProviderSnapshot {
+                    provider_id: "claude".to_owned(),
+                    display_name: "Claude Code".to_owned(),
+                    detected: true,
+                    enabled: true,
+                    version: Some("1".to_owned()),
+                    status: crate::domain::ProviderStatus::WaitingForData,
+                    limits: Vec::new(),
+                    observed_at: Some(ts_str.clone()),
+                    collected_at: Some(ts_str),
+                    diagnostic_code: None,
+                };
+                b.wait();
+                store_ref.persist(&snapshot).unwrap();
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let stored = store.load().unwrap().unwrap();
+        let expected_ts = (base + Duration::seconds(7)).to_rfc3339();
+        assert_eq!(
+            stored.observed_at.as_deref(),
+            Some(expected_ts.as_str()),
+            "the snapshot with the highest observed_at (base + 7s) must win"
+        );
+        // Verify it is valid JSON on disk
+        let raw = std::fs::read(store.path()).unwrap();
+        assert!(serde_json::from_slice::<serde_json::Value>(&raw).is_ok());
     }
 
     #[tokio::test]

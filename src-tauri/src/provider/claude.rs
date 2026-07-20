@@ -2,6 +2,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::SystemTime,
 };
@@ -9,7 +10,7 @@ use std::{
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
-use tokio::{sync::oneshot, task::JoinHandle};
+use tokio::{sync::oneshot, task::JoinHandle, time::Sleep};
 
 use crate::domain::{DomainError, LimitKind, ProviderSnapshot, ProviderStatus, UsageLimit};
 use crate::{
@@ -289,6 +290,27 @@ pub struct ClaudeWatcher {
     task: JoinHandle<()>,
 }
 
+/// Compute the chrono time at which a snapshot with the given `observed_at`
+/// becomes stale (`observed_at + 30m + 1s`).  Returns `None` if `observed_at`
+/// cannot be parsed.
+fn stale_deadline_utc(observed_at: &str) -> Option<DateTime<Utc>> {
+    let observed = DateTime::parse_from_rfc3339(observed_at).ok()?;
+    Some(observed.with_timezone(&Utc) + STALE_AFTER + Duration::seconds(1))
+}
+
+/// Build a pinned `Sleep` that fires at `observed_at + 30m + 1s`.
+/// Returns `None` if `observed_at` cannot be parsed or the deadline has
+/// already passed relative to the current `SystemTime` (and therefore
+/// relative to the tokio clock as well).
+fn stale_sleep_for(observed_at: &str) -> Option<Pin<Box<Sleep>>> {
+    let deadline_utc = stale_deadline_utc(observed_at)?;
+    let now_utc = DateTime::<Utc>::from(SystemTime::now());
+    let delta = deadline_utc.signed_duration_since(now_utc);
+    let std_delta = delta.to_std().ok()?; // returns None if deadline is in the past
+    let instant = tokio::time::Instant::now() + std_delta;
+    Some(Box::pin(tokio::time::sleep_until(instant)))
+}
+
 impl ClaudeWatcher {
     pub fn start(
         snapshot_path: impl AsRef<Path>,
@@ -315,8 +337,60 @@ impl ClaudeWatcher {
         };
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
+            // Bootstrap stale deadline from an existing snapshot so the timer
+            // fires even if no file event arrives after startup.
+            let mut stale_deadline: Option<Pin<Box<Sleep>>> = {
+                let now = DateTime::<Utc>::from(SystemTime::now());
+                store.load().ok().flatten().and_then(|s| {
+                    if matches!(s.status, crate::domain::ProviderStatus::Ready)
+                        && !s.limits.is_empty()
+                    {
+                        apply_freshness(s, now)
+                            .ok()
+                            .filter(|fresh| {
+                                matches!(fresh.status, crate::domain::ProviderStatus::Ready)
+                            })
+                            .and_then(|fresh| {
+                                fresh.observed_at.as_deref().and_then(stale_sleep_for)
+                            })
+                    } else {
+                        None
+                    }
+                })
+            };
+
             loop {
                 tokio::select! {
+                    // Arm 1: stale deadline timer — only polled when Some.
+                    () = async {
+                        if let Some(ref mut sleep) = stale_deadline {
+                            sleep.await
+                        } else {
+                            // Never resolves; the `if` guard below disables polling.
+                            std::future::pending::<()>().await
+                        }
+                    }, if stale_deadline.is_some() => {
+                        stale_deadline = None;
+                        // Reload snapshot and apply freshness.  Use the snapshot's own
+                        // observed_at to derive the canonical "now" (observed_at + 30m + 1s)
+                        // so the freshness check is independent of SystemTime::now() and
+                        // works correctly under tokio's paused-time test mode.
+                        if let Ok(Some(snapshot)) = store.load() {
+                            let canonical_now = snapshot
+                                .observed_at
+                                .as_deref()
+                                .and_then(stale_deadline_utc)
+                                .unwrap_or_else(|| DateTime::<Utc>::from(SystemTime::now()));
+                            match apply_freshness(snapshot, canonical_now) {
+                                Ok(fresh) if matches!(fresh.status, crate::domain::ProviderStatus::Stale) => {
+                                    let _ = supervisor.ingest_snapshot("claude", fresh).await;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    // Arm 2: file-system event.
                     event = events_rx.recv() => {
                         if event.is_none() {
                             break;
@@ -335,8 +409,16 @@ impl ClaudeWatcher {
                             Ok(None) => continue,
                             Err(_) => parse_failed_snapshot(now),
                         };
+                        // Reset the stale deadline from the new snapshot's observed_at.
+                        stale_deadline = snapshot
+                            .observed_at
+                            .as_deref()
+                            .filter(|_| matches!(snapshot.status, crate::domain::ProviderStatus::Ready))
+                            .and_then(stale_sleep_for);
                         let _ = supervisor.ingest_snapshot("claude", snapshot).await;
                     }
+
+                    // Arm 3: shutdown signal.
                     _ = &mut shutdown_rx => break,
                 }
             }
@@ -371,8 +453,9 @@ fn parse_failed_snapshot(now: DateTime<Utc>) -> ProviderSnapshot {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::SystemTime;
 
-    use chrono::{Duration, TimeZone, Utc};
+    use chrono::{DateTime, Duration, TimeZone, Utc};
     use serde_json::Value;
     use tempfile::tempdir;
 
@@ -571,6 +654,188 @@ mod tests {
             updates.borrow().get("claude").unwrap().limits[0].used_percentage,
             63.0
         );
+        tokio::time::timeout(std::time::Duration::from_secs(2), watcher.shutdown())
+            .await
+            .unwrap();
+    }
+
+    /// The stale deadline timer must fire automatically (no file event) and
+    /// transition the supervisor snapshot to Stale.
+    ///
+    /// Uses `start_paused = true` so that `tokio::time::advance` controls all
+    /// tokio-managed timers deterministically.  The snapshot is written BEFORE
+    /// the watcher starts; the watcher bootstraps its stale deadline from the
+    /// existing snapshot on startup—no notify event is required for this test.
+    #[tokio::test(start_paused = true)]
+    async fn stale_deadline_fires_without_file_event() {
+        use crate::domain::ProviderStatus;
+
+        let dir = tempdir().unwrap();
+        let store = ClaudeSnapshotStore::new(dir.path()).unwrap();
+        let adapter = ClaudeAdapter::new(store.clone());
+        let supervisor = Arc::new(Supervisor::new(vec![Box::new(adapter)], 20).unwrap());
+        let mut updates = supervisor.subscribe();
+
+        // Create a snapshot observed 29 minutes ago (still Ready by the real clock).
+        // SystemTime is not paused by tokio, so this reflects real wall-clock time.
+        let observed = DateTime::<Utc>::from(SystemTime::now()) - Duration::minutes(29);
+        let snapshot = parse_statusline(
+            include_str!("../../tests/fixtures/claude-statusline.json"),
+            observed,
+        )
+        .unwrap();
+        // Write the file BEFORE starting the watcher; the watcher bootstraps its
+        // stale deadline from the stored snapshot on startup.
+        store.persist(&snapshot).unwrap();
+
+        // Ingest the snapshot into the supervisor so the watch channel is populated.
+        supervisor
+            .ingest_snapshot("claude", snapshot.clone())
+            .await
+            .unwrap();
+
+        // Start watcher — it reads the existing snapshot and sets the stale deadline
+        // without needing a notify event.
+        let watcher = ClaudeWatcher::start(store.path(), Arc::clone(&supervisor)).unwrap();
+
+        // Yield so the watcher task runs at least once and computes the bootstrap
+        // stale deadline BEFORE we advance time (otherwise the deadline is computed
+        // relative to the advanced clock rather than the current clock).
+        tokio::task::yield_now().await;
+
+        // Verify the snapshot is Ready (29 min old, below the 30 min threshold).
+        assert_eq!(
+            updates.borrow_and_update().get("claude").unwrap().status,
+            ProviderStatus::Ready,
+            "snapshot should still be Ready after 29 minutes"
+        );
+
+        // Advance 2 minutes of tokio time (total 31 minutes past observed_at) to
+        // push the monotonic clock past the stale deadline (observed_at + 30m + 1s).
+        tokio::time::advance(std::time::Duration::from_secs(120)).await;
+        tokio::task::yield_now().await;
+
+        // The stale deadline should have fired and ingested a Stale snapshot.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                updates.changed().await.unwrap();
+                if updates.borrow().get("claude").map(|s| s.status) == Some(ProviderStatus::Stale) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("supervisor snapshot should become Stale after deadline fires");
+
+        let final_snapshot = updates.borrow().get("claude").unwrap().clone();
+        assert_eq!(final_snapshot.status, ProviderStatus::Stale);
+        assert_eq!(
+            final_snapshot.diagnostic_code.as_deref(),
+            Some("snapshot_stale")
+        );
+        // Limits must be preserved even when stale.
+        assert!(!final_snapshot.limits.is_empty());
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), watcher.shutdown())
+            .await
+            .unwrap();
+    }
+
+    /// A new file event before the deadline resets the timer; the old deadline
+    /// must not fire afterwards, and a new deadline is computed from the fresh
+    /// snapshot's `observed_at`.
+    ///
+    /// Uses `start_paused = true`.  The first snapshot (29 min old) is written
+    /// before the watcher starts so the watcher can bootstrap its initial deadline.
+    /// A second (fresh) snapshot is then written while the watcher is running to
+    /// trigger a file event and a deadline reset.
+    #[tokio::test(start_paused = true)]
+    async fn file_event_resets_stale_deadline() {
+        use crate::domain::ProviderStatus;
+
+        let dir = tempdir().unwrap();
+        let store = ClaudeSnapshotStore::new(dir.path()).unwrap();
+        let adapter = ClaudeAdapter::new(store.clone());
+        let supervisor = Arc::new(Supervisor::new(vec![Box::new(adapter)], 20).unwrap());
+        let mut updates = supervisor.subscribe();
+
+        // Write a snapshot observed 29 minutes ago (1 minute from the stale boundary).
+        let first_observed = DateTime::<Utc>::from(SystemTime::now()) - Duration::minutes(29);
+        let first_snapshot = parse_statusline(
+            include_str!("../../tests/fixtures/claude-statusline.json"),
+            first_observed,
+        )
+        .unwrap();
+        // Persist before the watcher starts; watcher bootstraps the stale deadline.
+        store.persist(&first_snapshot).unwrap();
+        supervisor
+            .ingest_snapshot("claude", first_snapshot.clone())
+            .await
+            .unwrap();
+
+        // Start the watcher — it bootstraps the deadline from the stored snapshot.
+        let watcher = ClaudeWatcher::start(store.path(), Arc::clone(&supervisor)).unwrap();
+
+        // Yield so the watcher task runs and computes the bootstrap deadline BEFORE
+        // we advance time.
+        tokio::task::yield_now().await;
+
+        assert_eq!(
+            updates.borrow_and_update().get("claude").unwrap().status,
+            ProviderStatus::Ready
+        );
+
+        // Write a fresh snapshot with observed_at = now, resetting the deadline to
+        // now + 30m + 1s.  The old deadline (≈ 61 real-seconds away, expressed as
+        // ≈ 61 tokio-seconds from the paused origin) will be replaced.
+        let fresh_observed = DateTime::<Utc>::from(SystemTime::now());
+        let fresh_snapshot = parse_statusline(
+            include_str!("../../tests/fixtures/claude-statusline.json"),
+            fresh_observed,
+        )
+        .unwrap();
+        store.persist(&fresh_snapshot).unwrap();
+
+        // Advance 200 ms to clear the 100 ms debounce for the file event.
+        tokio::time::advance(std::time::Duration::from_millis(200)).await;
+        tokio::task::yield_now().await;
+
+        // Wait for the fresh snapshot to be ingested via the file event arm.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                updates.changed().await.unwrap();
+                if updates
+                    .borrow()
+                    .get("claude")
+                    .map(|s| s.observed_at.as_deref())
+                    == Some(fresh_snapshot.observed_at.as_deref())
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            updates.borrow().get("claude").unwrap().status,
+            ProviderStatus::Ready
+        );
+
+        // Advance 2 minutes of tokio time.  This is past where the OLD deadline
+        // would have fired (first_observed + 30m + 1s ≈ 61 real-seconds ahead =>
+        // ≈ 61 tokio-seconds from the paused origin, plus the 200ms debounce advance).
+        // The new deadline is fresh_observed + 30m + 1s ≈ 1801 real-seconds ahead,
+        // so no Stale transition should happen yet.
+        tokio::time::advance(std::time::Duration::from_secs(120)).await;
+        tokio::task::yield_now().await;
+
+        let status_after_old_deadline = updates.borrow().get("claude").unwrap().status;
+        assert_eq!(
+            status_after_old_deadline,
+            ProviderStatus::Ready,
+            "deadline should have been reset; snapshot must remain Ready 2m after the fresh event"
+        );
+
         tokio::time::timeout(std::time::Duration::from_secs(2), watcher.shutdown())
             .await
             .unwrap();

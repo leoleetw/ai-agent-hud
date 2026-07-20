@@ -304,6 +304,15 @@ fn stale_deadline_utc(observed_at: &str) -> Option<DateTime<Utc>> {
 /// relative to the tokio clock as well).
 fn stale_sleep_for(observed_at: &str) -> Option<Pin<Box<Sleep>>> {
     let deadline_utc = stale_deadline_utc(observed_at)?;
+    // Use SystemTime::now() to compute the real-clock delta between now and the stale deadline.
+    // This is correct even under tokio's `start_paused = true` test mode: while tokio's monotonic
+    // clock is paused, SystemTime::now() still reflects real wall-clock time. The delta computed
+    // here maps correctly to the paused tokio Instant below (tokio::time::Instant::now() at test
+    // start equals the real SystemTime, and only advances via tokio::time::advance). This ensures
+    // the timer fires at the right monotonic time once advanced.
+    //
+    // Note: The timer arm in ClaudeWatcher::start uses `stale_deadline_utc` for the freshness
+    // check (not SystemTime::now()), ensuring deterministic behavior under paused-time tests.
     let now_utc = DateTime::<Utc>::from(SystemTime::now());
     let delta = deadline_utc.signed_duration_since(now_utc);
     let std_delta = delta.to_std().ok()?; // returns None if deadline is in the past

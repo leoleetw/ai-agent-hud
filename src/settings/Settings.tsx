@@ -198,6 +198,7 @@ function SettingsForm({
         </button>
         <button
           type="button"
+          className="btn-primary"
           data-testid="save-button"
           onClick={() => void handleSave()}
         >

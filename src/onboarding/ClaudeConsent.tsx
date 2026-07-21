@@ -4,15 +4,21 @@ import { installClaudeCollector, updateSettings } from "../api/hud";
 import i18n from "../i18n";
 import type { AppConfig } from "../domain/provider";
 import { WindowHeader } from "../components/WindowHeader";
+import { useHudContext } from "../state/HudProvider";
 
 interface ClaudeConsentProps {
   config: AppConfig;
 }
 
 export function ClaudeConsent({ config }: ClaudeConsentProps): React.ReactElement {
+  const { refreshBootstrap } = useHudContext();
+
   const handleAccept = async (): Promise<void> => {
     await installClaudeCollector();
     await updateSettings({ ...config, claude_consent_state: "accepted", first_run_state: "completed" });
+    // Re-read the integration status so the prompt dismisses once the collector
+    // is actually wired into Claude's settings.
+    await refreshBootstrap();
   };
 
   const handleDecline = async (): Promise<void> => {
@@ -34,7 +40,7 @@ export function ClaudeConsent({ config }: ClaudeConsentProps): React.ReactElemen
         <button data-testid="decline-button" onClick={() => void handleDecline()}>
           {i18n.t("onboarding.decline")}
         </button>
-        <button data-testid="accept-button" onClick={() => void handleAccept()}>
+        <button className="btn-primary" data-testid="accept-button" onClick={() => void handleAccept()}>
           {i18n.t("onboarding.accept")}
         </button>
       </div>

@@ -30,6 +30,45 @@ const REQUEST_TIMEOUT_SECS: u64 = 5;
 /// Backoff schedule for reconnection (seconds).
 const BACKOFF_SCHEDULE_SECS: &[u64] = &[0, 5, 15, 30, 60, 120];
 
+/// Build the command that launches `codex app-server --stdio`.
+///
+/// On Windows the `codex` on `PATH` is typically an npm shim (`codex.cmd`, a
+/// batch file) or a Git-Bash script — there is usually no `codex.exe` on
+/// `PATH`. Rust's `Command` only appends `.exe` when resolving a bare program
+/// name, so `Command::new("codex")` fails to find the `.cmd` shim and the
+/// adapter would wrongly report `not_installed`. Routing through `cmd /C` lets
+/// the shell resolve the command via `PATHEXT`, matching how a terminal runs it.
+fn codex_command() -> tokio::process::Command {
+    use std::process::Stdio;
+
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut cmd = tokio::process::Command::new("cmd");
+        cmd.args(["/C", "codex", "app-server", "--stdio"]);
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut cmd = tokio::process::Command::new("codex");
+        cmd.args(["app-server", "--stdio"]);
+        cmd
+    };
+
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    // Suppress the console window flash on Windows (applies to the `cmd` host too).
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.as_std_mut().creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+
+    cmd
+}
+
 // ---------------------------------------------------------------------------
 // Wire types (deserialization)
 // ---------------------------------------------------------------------------
@@ -39,6 +78,8 @@ const BACKOFF_SCHEDULE_SECS: &[u64] = &[0, 5, 15, 30, 60, 120];
 pub(crate) struct RateLimitWindow {
     pub used_percent: f64,
     pub resets_at: i64,
+    // codex ≥ 0.144 renamed `windowDurationMinutes` → `windowDurationMins`.
+    #[serde(rename = "windowDurationMins", alias = "windowDurationMinutes")]
     pub window_duration_minutes: u32,
 }
 
@@ -49,7 +90,33 @@ pub(crate) struct RateLimitWindow {
 struct PartialRateLimitWindow {
     pub used_percent: Option<f64>,
     pub resets_at: Option<i64>,
+    #[serde(rename = "windowDurationMins", alias = "windowDurationMinutes")]
     pub window_duration_minutes: Option<u32>,
+}
+
+/// The `account/rateLimits/read` result envelope. codex ≥ 0.144 nests the
+/// windows under `rateLimits` (older builds returned `primary`/`secondary` at
+/// the top level, which the `#[serde(flatten)]`-free `Option` fields tolerate).
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RateLimitsReadResult {
+    pub rate_limits: Option<RateLimitsResult>,
+    // Back-compat with the old flat shape: `primary`/`secondary` at top level.
+    #[serde(default)]
+    pub primary: Option<RateLimitWindow>,
+    #[serde(default)]
+    pub secondary: Option<RateLimitWindow>,
+}
+
+impl RateLimitsReadResult {
+    /// Collapse the envelope into a canonical [`RateLimitsResult`], accepting
+    /// either the nested (`rateLimits`) or the legacy flat shape.
+    fn into_rate_limits(self) -> RateLimitsResult {
+        self.rate_limits.unwrap_or(RateLimitsResult {
+            primary: self.primary,
+            secondary: self.secondary,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -65,27 +132,36 @@ pub(crate) struct RateLimitsResult {
 pub(crate) fn map_rate_limits(result: &RateLimitsResult) -> Result<Vec<UsageLimit>, AdapterError> {
     let mut limits = Vec::with_capacity(2);
 
-    if let Some(w) = &result.primary {
-        limits.push(map_window(LimitKind::FiveHour, w).map_err(|_| AdapterError::ParseFailed)?);
-    }
-    if let Some(w) = &result.secondary {
-        limits.push(map_window(LimitKind::Weekly, w).map_err(|_| AdapterError::ParseFailed)?);
+    for window in [result.primary.as_ref(), result.secondary.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        limits.push(map_window(window).map_err(|_| AdapterError::ParseFailed)?);
     }
 
     Ok(limits)
 }
 
-fn map_window(
-    kind: LimitKind,
-    w: &RateLimitWindow,
-) -> Result<UsageLimit, crate::domain::DomainError> {
+/// codex reports `primary`/`secondary` without a stable position→kind mapping —
+/// an account may expose only its weekly window as `primary`. Derive the kind
+/// from the window's duration instead: a day or longer is the weekly limit,
+/// anything shorter is the 5-hour limit.
+fn kind_for_duration(window_duration_minutes: u32) -> LimitKind {
+    if window_duration_minutes >= 1440 {
+        LimitKind::Weekly
+    } else {
+        LimitKind::FiveHour
+    }
+}
+
+fn map_window(w: &RateLimitWindow) -> Result<UsageLimit, crate::domain::DomainError> {
     let resets_at = Utc
         .timestamp_opt(w.resets_at, 0)
         .single()
         .map(|dt| dt.to_rfc3339());
 
     UsageLimit::new(
-        kind,
+        kind_for_duration(w.window_duration_minutes),
         w.used_percent,
         resets_at,
         Some(w.window_duration_minutes),
@@ -100,6 +176,9 @@ fn map_window(
 /// update only that field, preserving `resetsAt` and `windowDurationMinutes`
 /// from the cached value.
 pub(crate) fn merge_update(base: &mut RateLimitsResult, update: &Value) {
+    // codex ≥ 0.144 nests the windows under `rateLimits`; older builds sent
+    // them at the top level. Accept either.
+    let update = update.get("rateLimits").unwrap_or(update);
     if let Some(partial) = update
         .get("primary")
         .and_then(|v| serde_json::from_value::<PartialRateLimitWindow>(v.clone()).ok())
@@ -249,23 +328,7 @@ impl CodexAdapter {
         let state = Arc::new(Mutex::new(ActorState::new()));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-        use std::process::Stdio;
-
-        let mut cmd = tokio::process::Command::new("codex");
-        cmd.args(["app-server", "--stdio"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        // Suppress the console window flash on Windows.
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.as_std_mut().creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-
-        let spawn_result = cmd.spawn();
+        let spawn_result = codex_command().spawn();
 
         match spawn_result {
             Err(_) => {
@@ -406,15 +469,7 @@ async fn run_restart_loop(
             Some(c) => c,
             None => {
                 // Respawn the process
-                use std::process::Stdio;
-                match tokio::process::Command::new("codex")
-                    .args(["app-server", "--stdio"])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .kill_on_drop(true)
-                    .spawn()
-                {
+                match codex_command().spawn() {
                     Ok(c) => c,
                     Err(_) => break, // still not installed or PATH changed
                 }
@@ -557,8 +612,13 @@ async fn do_handshake<T: JsonRpcTransport>(
         "id": init_id,
         "method": "initialize",
         "params": {
-            "protocolVersion": "2025-06-18",
-            "capabilities": {}
+            // codex ≥ 0.144 requires `clientInfo`; a missing field is rejected
+            // with -32600 and every later request fails with "Not initialized".
+            "clientInfo": {
+                "name": "ai-agent-hud",
+                "title": "AI Agent HUD",
+                "version": env!("CARGO_PKG_VERSION")
+            }
         }
     });
     send_message(state, transport, &init_req).await?;
@@ -605,8 +665,9 @@ async fn do_handshake<T: JsonRpcTransport>(
     drop(rate_rx);
 
     // Parse and cache the result
-    let rate_limits: RateLimitsResult =
-        serde_json::from_value(result_val).map_err(|_| AdapterError::ParseFailed)?;
+    let rate_limits = serde_json::from_value::<RateLimitsReadResult>(result_val)
+        .map_err(|_| AdapterError::ParseFailed)?
+        .into_rate_limits();
     let limits = map_rate_limits(&rate_limits)?;
     let snap = ProviderSnapshot::ready("codex", limits);
 
@@ -917,6 +978,25 @@ mod tests {
 
         let weekly = limits.iter().find(|l| l.kind == LimitKind::Weekly).unwrap();
         assert_eq!(weekly.used_percentage, 23.0, "Weekly must remain unchanged");
+    }
+
+    #[test]
+    fn parses_nested_envelope_and_maps_by_window_duration() {
+        // Real codex ≥ 0.144 shape: windows nested under `rateLimits`, field
+        // renamed to `windowDurationMins`, and `primary` may actually be the
+        // weekly window (10080 min) with `secondary` null.
+        let raw = r#"{"rateLimits":{"limitId":"codex","primary":{"usedPercent":98,"windowDurationMins":10080,"resetsAt":1785054878},"secondary":null,"planType":"plus"}}"#;
+        let result = serde_json::from_str::<RateLimitsReadResult>(raw)
+            .unwrap()
+            .into_rate_limits();
+        let limits = map_rate_limits(&result).unwrap();
+
+        assert_eq!(limits.len(), 1);
+        // Mapped by duration, not position: a 10080-minute window is Weekly even
+        // though codex returned it as `primary`.
+        assert_eq!(limits[0].kind, LimitKind::Weekly);
+        assert_eq!(limits[0].used_percentage, 98.0);
+        assert_eq!(limits[0].window_duration_minutes, Some(10080));
     }
 
     #[test]

@@ -19,7 +19,9 @@ use crate::{
     supervisor::Supervisor,
 };
 
+mod collector;
 mod integration;
+pub use collector::*;
 pub use integration::*;
 
 const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;

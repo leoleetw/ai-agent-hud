@@ -4,15 +4,19 @@ import userEvent from "@testing-library/user-event";
 import { ClaudeConsent } from "./ClaudeConsent";
 import type { AppConfig } from "../domain/provider";
 
-const { mockUpdateSettings, mockInstallClaudeCollector } = vi.hoisted(() => ({
+const { mockUpdateSettings, mockInstallClaudeCollector, mockRefreshBootstrap } = vi.hoisted(() => ({
   mockUpdateSettings: vi.fn().mockResolvedValue(undefined),
   mockInstallClaudeCollector: vi.fn().mockResolvedValue("installed"),
+  mockRefreshBootstrap: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("../api/hud", () => ({
   updateSettings: mockUpdateSettings,
   installClaudeCollector: mockInstallClaudeCollector,
 }));
 vi.mock("../i18n", () => ({ default: { t: (key: string) => key } }));
+vi.mock("../state/HudProvider", () => ({
+  useHudContext: () => ({ refreshBootstrap: mockRefreshBootstrap }),
+}));
 
 function makeConfig(): AppConfig {
   return {

@@ -20,15 +20,15 @@ export function ProviderRow({ snapshot }: { snapshot: ProviderSnapshot }): React
           <div className="text-xs opacity-40">{i18n.t(`status.${status}`)}</div>
         ) : (
           limits.map((limit) => (
-            <div key={limit.kind} data-testid="limit-row" className="flex items-center gap-1">
-              <span className="w-7 shrink-0 text-xs opacity-60">
+            <div key={limit.kind} data-testid="limit-row" className="flex items-center gap-1.5">
+              <span className="w-11 shrink-0 whitespace-nowrap text-xs opacity-60">
                 {i18n.t(`limit.${limit.kind}`)}
               </span>
               <UsageBar
                 value={limit.used_percentage}
                 label={`${display_name} ${i18n.t(`limit.${limit.kind}`)}`}
               />
-              <span className="w-9 shrink-0 text-right text-xs">
+              <span className="w-10 shrink-0 text-right text-xs tabular-nums">
                 {Math.round(limit.used_percentage)}%
               </span>
             </div>

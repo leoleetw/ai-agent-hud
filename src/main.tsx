@@ -1,11 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import App from "./app/App";
 import { HudProvider } from "./state/HudProvider";
 import "./styles.css";
 
+// The window is revealed by useWindowChrome() once it has been sized to the
+// rendered content (prevents a black flash and a giant transparent frame).
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <HudProvider>
@@ -13,8 +14,3 @@ createRoot(document.getElementById("root")!).render(
     </HudProvider>
   </StrictMode>,
 );
-
-// Show and focus the window after the first frame to avoid black flash.
-requestAnimationFrame(() => {
-  void getCurrentWindow().show().then(() => void getCurrentWindow().setFocus());
-});

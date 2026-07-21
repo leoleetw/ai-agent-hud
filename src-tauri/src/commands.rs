@@ -7,8 +7,8 @@ use crate::{
     config::{AppConfig, ConfigError, ConfigStore},
     domain::ProviderSnapshot,
     provider::claude::{
-        install_collector, restore_collector, ClaudeIntegrationError, ClaudeIntegrationPaths,
-        InstallOutcome, RestoreOutcome,
+        install_collector, is_collector_installed, restore_collector, ClaudeIntegrationError,
+        ClaudeIntegrationPaths, InstallOutcome, RestoreOutcome,
     },
     supervisor::Supervisor,
 };
@@ -77,7 +77,7 @@ pub async fn get_bootstrap_state(
     let installed = state
         .claude_paths
         .as_ref()
-        .map(|paths| paths.metadata_path.exists())
+        .map(is_collector_installed)
         .unwrap_or(false);
 
     Ok(BootstrapState {
@@ -100,6 +100,13 @@ pub async fn update_settings(
     config: AppConfig,
 ) -> Result<(), CommandError> {
     state.config_store.save(&config)?;
+    let _ = state
+        .supervisor
+        .update_interval(u64::from(config.refresh_interval_secs))
+        .await;
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_always_on_top(config.always_on_top);
+    }
     let _ = app.emit("config-changed", &config);
     Ok(())
 }
@@ -110,7 +117,9 @@ pub fn install_claude_collector(state: State<'_, HudState>) -> Result<String, Co
         .claude_paths
         .as_ref()
         .ok_or_else(|| CommandError::ClaudeIntegration("paths unavailable".to_owned()))?;
-    let outcome = install_collector(paths)?;
+    let exe_path = std::env::current_exe()
+        .map_err(|error| CommandError::ClaudeIntegration(error.to_string()))?;
+    let outcome = install_collector(paths, &exe_path)?;
     Ok(install_outcome_str(outcome).to_owned())
 }
 

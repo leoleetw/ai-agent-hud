@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useReducer } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useReducer } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getBootstrapState } from "../api/hud";
 import i18n from "../i18n";
@@ -60,12 +60,28 @@ function hudReducer(state: HudState, action: HudAction): HudState {
 
 // ─── Context ─────────────────────────────────────────────────────────────────
 
-const HudContext = createContext<{ hudState: HudState } | null>(null);
+const HudContext = createContext<{
+  hudState: HudState;
+  refreshBootstrap: () => Promise<void>;
+} | null>(null);
 
 // ─── Provider ────────────────────────────────────────────────────────────────
 
 export function HudProvider({ children }: { children: React.ReactNode }): React.ReactElement {
   const [hudState, dispatch] = useReducer(hudReducer, { phase: "loading" });
+
+  // Re-fetch the bootstrap state (config + snapshots + Claude integration
+  // status). Used after installing the Claude collector so the UI reflects the
+  // freshly-wired integration without restarting the app.
+  const refreshBootstrap = useCallback(async (): Promise<void> => {
+    try {
+      const state = await getBootstrapState();
+      dispatch({ type: "BOOTSTRAP_SUCCESS", payload: state });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      dispatch({ type: "BOOTSTRAP_ERROR", message });
+    }
+  }, []);
 
   useEffect(() => {
     // Collect unlisten functions for cleanup
@@ -123,12 +139,14 @@ export function HudProvider({ children }: { children: React.ReactNode }): React.
     };
   }, []);
 
-  return <HudContext.Provider value={{ hudState }}>{children}</HudContext.Provider>;
+  return (
+    <HudContext.Provider value={{ hudState, refreshBootstrap }}>{children}</HudContext.Provider>
+  );
 }
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
 
-export function useHudContext(): { hudState: HudState } {
+export function useHudContext(): { hudState: HudState; refreshBootstrap: () => Promise<void> } {
   const ctx = useContext(HudContext);
   if (ctx === null) {
     throw new Error("useHudContext must be used within a HudProvider");

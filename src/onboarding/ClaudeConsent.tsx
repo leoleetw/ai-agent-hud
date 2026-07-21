@@ -3,6 +3,7 @@ import React from "react";
 import { installClaudeCollector, updateSettings } from "../api/hud";
 import i18n from "../i18n";
 import type { AppConfig } from "../domain/provider";
+import { WindowHeader } from "../components/WindowHeader";
 
 interface ClaudeConsentProps {
   config: AppConfig;
@@ -19,7 +20,9 @@ export function ClaudeConsent({ config }: ClaudeConsentProps): React.ReactElemen
   };
 
   return (
-    <div data-testid="claude-consent" className="flex flex-col px-3 py-2">
+    <div data-testid="claude-consent" className="flex flex-col">
+      <WindowHeader />
+      <div className="flex flex-col px-3 py-2">
       <div className="text-sm font-medium mb-1">{i18n.t("onboarding.title")}</div>
       <div className="text-xs opacity-80 mb-2">{i18n.t("onboarding.description")}</div>
       <ul className="text-xs mb-2 space-y-0.5">
@@ -35,6 +38,7 @@ export function ClaudeConsent({ config }: ClaudeConsentProps): React.ReactElemen
           {i18n.t("onboarding.accept")}
         </button>
       </div>
+    </div>
     </div>
   );
 }

@@ -251,14 +251,21 @@ impl CodexAdapter {
 
         use std::process::Stdio;
 
-        // tokio::process::Command::spawn() is synchronous and does not require a running runtime.
-        let spawn_result = tokio::process::Command::new("codex")
-            .args(["app-server", "--stdio"])
+        let mut cmd = tokio::process::Command::new("codex");
+        cmd.args(["app-server", "--stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn();
+            .kill_on_drop(true);
+
+        // Suppress the console window flash on Windows.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.as_std_mut().creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+
+        let spawn_result = cmd.spawn();
 
         match spawn_result {
             Err(_) => {

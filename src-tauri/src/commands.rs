@@ -95,10 +95,12 @@ pub async fn manual_refresh(state: State<'_, HudState>) -> Result<(), CommandErr
 
 #[tauri::command]
 pub async fn update_settings(
+    app: AppHandle,
     state: State<'_, HudState>,
     config: AppConfig,
 ) -> Result<(), CommandError> {
     state.config_store.save(&config)?;
+    let _ = app.emit("config-changed", &config);
     Ok(())
 }
 

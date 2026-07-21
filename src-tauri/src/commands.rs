@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
     config::{AppConfig, ConfigError, ConfigStore},
@@ -123,7 +123,12 @@ pub fn restore_claude_collector(state: State<'_, HudState>) -> Result<String, Co
 }
 
 #[tauri::command]
-pub async fn show_settings(_app: AppHandle) -> Result<(), CommandError> {
+pub async fn show_settings(app: AppHandle) -> Result<(), CommandError> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.show().map_err(|e| CommandError::Window(e.to_string()))?;
+        win.set_focus().map_err(|e| CommandError::Window(e.to_string()))?;
+    }
+    let _ = app.emit("open-settings", ());
     Ok(())
 }
 

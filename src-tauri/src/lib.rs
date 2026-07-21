@@ -5,6 +5,8 @@ pub mod config;
 pub mod domain;
 pub mod provider;
 pub mod supervisor;
+pub mod tray;
+pub mod window;
 
 use commands::HudState;
 use config::ConfigStore;
@@ -31,6 +33,14 @@ pub fn run() {
                 config_store,
                 claude_paths,
             });
+
+            tray::setup_tray(app.handle())?;
+
+            if let Some(win) = app.get_webview_window("main") {
+                window::setup_close_to_hide(&win);
+                win.show()?;
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

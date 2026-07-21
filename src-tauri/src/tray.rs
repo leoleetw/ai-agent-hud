@@ -1,0 +1,66 @@
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager,
+};
+
+use crate::commands::HudState;
+
+pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
+    let refresh_item = MenuItem::with_id(app, "refresh", "Refresh", true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let exit_item = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
+
+    let menu = Menu::with_items(app, &[
+        &show_item,
+        &refresh_item,
+        &settings_item,
+        &separator,
+        &exit_item,
+    ])?;
+
+    let icon = app
+        .default_window_icon()
+        .cloned()
+        .expect("app icon required for system tray");
+
+    TrayIconBuilder::new()
+        .icon(icon)
+        .tooltip("AI Agent HUD")
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "refresh" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<HudState>();
+                    state.supervisor.refresh_all().await;
+                });
+            }
+            "settings" => {
+                show_main_window(app);
+                let _ = app.emit("open-settings", ());
+            }
+            "exit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button, button_state, .. } = event {
+                if button == MouseButton::Left && button_state == MouseButtonState::Up {
+                    show_main_window(tray.app_handle());
+                }
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}

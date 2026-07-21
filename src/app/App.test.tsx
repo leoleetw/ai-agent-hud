@@ -10,6 +10,9 @@ vi.mock("../state/HudProvider", () => ({ useHudContext: mockUseHudContext }));
 vi.mock("../components/Widget", () => ({ Widget: () => <div data-testid="widget-stub" /> }));
 vi.mock("../settings/Settings", () => ({ Settings: () => <div data-testid="settings-stub" /> }));
 vi.mock("../onboarding/ClaudeConsent", () => ({ ClaudeConsent: () => <div data-testid="consent-stub" /> }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
 
 describe("App", () => {
   beforeEach(() => {

@@ -14,7 +14,7 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 
-// Show the window only after the first frame is painted to avoid black flash.
+// Show and focus the window after the first frame to avoid black flash.
 requestAnimationFrame(() => {
-  void getCurrentWindow().show();
+  void getCurrentWindow().show().then(() => void getCurrentWindow().setFocus());
 });

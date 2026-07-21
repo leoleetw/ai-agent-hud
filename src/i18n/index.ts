@@ -77,6 +77,10 @@ const en = {
       close: "Close",
     },
 
+    widget: {
+      no_providers: "No providers active.\nOpen Settings to configure.",
+    },
+
     onboarding: {
       title: "Claude Code Integration",
       description:
@@ -179,6 +183,10 @@ const zhTW = {
       },
       save: "儲存",
       close: "關閉",
+    },
+
+    widget: {
+      no_providers: "目前無啟用的供應商。\n請開啟「設定」進行設定。",
     },
 
     onboarding: {

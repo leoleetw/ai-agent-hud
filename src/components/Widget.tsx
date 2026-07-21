@@ -3,6 +3,7 @@ import { useHudContext } from "../state/HudProvider";
 import { WindowHeader } from "./WindowHeader";
 import { ProviderRow } from "./ProviderRow";
 import type { ProviderSnapshot } from "../domain/provider";
+import i18n from "../i18n";
 
 export function Widget(): React.ReactElement {
   const { hudState } = useHudContext();
@@ -44,6 +45,17 @@ export function Widget(): React.ReactElement {
       if (aIndex !== bIndex) return aIndex - bIndex;
       return a.provider_id.localeCompare(b.provider_id);
     });
+
+  if (enabledProviders.length === 0) {
+    return (
+      <div className="flex flex-col" data-testid="widget">
+        <WindowHeader />
+        <div data-testid="widget-empty" className="px-3 py-4 text-xs opacity-50 text-center whitespace-pre-line">
+          {i18n.t("widget.no_providers")}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col" data-testid="widget">

@@ -1,6 +1,7 @@
 use crate::domain::ProviderSnapshot;
 
 pub mod claude;
+pub mod codex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshMode {

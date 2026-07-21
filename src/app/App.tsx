@@ -1,3 +1,6 @@
-export default function App() {
-  return <h1>AI Agent HUD</h1>;
+import React from "react";
+import { Widget } from "../components/Widget";
+
+export default function App(): React.ReactElement {
+  return <Widget />;
 }

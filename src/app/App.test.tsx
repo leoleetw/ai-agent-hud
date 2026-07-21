@@ -1,14 +1,15 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 
-describe("App", () => {
-  it("renders the application heading", () => {
-    render(<App />);
+vi.mock("../components/Widget", () => ({
+  Widget: () => <div data-testid="widget-stub" />,
+}));
 
-    expect(
-      screen.getByRole("heading", { name: "AI Agent HUD" }),
-    ).toBeInTheDocument();
+describe("App", () => {
+  it("renders the Widget", () => {
+    render(<App />);
+    expect(screen.getByTestId("widget-stub")).toBeInTheDocument();
   });
 });

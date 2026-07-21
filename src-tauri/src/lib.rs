@@ -40,7 +40,8 @@ pub fn run() {
 
             if let Some(win) = app.get_webview_window("main") {
                 window::setup_close_to_hide(&win);
-                win.show()?;
+                // Window is shown from frontend after first paint (main.tsx)
+                // to prevent WebView2 black-flash on Windows.
             }
 
             Ok(())

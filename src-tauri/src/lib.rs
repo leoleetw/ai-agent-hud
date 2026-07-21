@@ -3,6 +3,7 @@ use std::sync::Arc;
 pub mod commands;
 pub mod config;
 pub mod domain;
+pub mod logging;
 pub mod provider;
 pub mod supervisor;
 pub mod tray;
@@ -22,6 +23,7 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .expect("app data dir unavailable");
+            logging::setup_logging(&app_data_dir.join("logs"));
             let config_store = Arc::new(ConfigStore::new(&app_data_dir));
             let supervisor = Arc::new(
                 Supervisor::new(vec![], 20).expect("supervisor initialization failed"),

@@ -291,9 +291,8 @@ impl CodexAdapter {
     pub async fn with_fake_server(server: FakeCodexServer) -> Self {
         let (snapshot_tx, snapshot_rx) = watch::channel(None);
         let state = Arc::new(Mutex::new(ActorState::new()));
-        let (shutdown_tx, _) = watch::channel(false);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let transport = server.into_transport();
-        let shutdown_rx = watch::channel(false).1;
         tokio::spawn(run_actor(
             Arc::clone(&state),
             transport,
@@ -421,20 +420,26 @@ async fn run_restart_loop(
         };
 
         // Run actor until it exits or shutdown is requested
-        tokio::select! {
-            () = run_actor(
+        let handshake_succeeded = tokio::select! {
+            success = run_actor(
                 Arc::clone(&state),
                 transport,
                 snapshot_tx.clone(),
                 shutdown_rx.clone(),
             ) => {
                 // Actor exited (process died); apply backoff and reconnect
+                success
             }
             _ = shutdown_rx.changed() => {
                 // Graceful shutdown: wait up to 2s for child, then kill
                 let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                 break;
             }
+        };
+
+        // Reset backoff after successful handshake
+        if handshake_succeeded {
+            backoff_index = 0;
         }
 
         // Apply backoff delay before reconnecting
@@ -459,14 +464,14 @@ async fn run_actor<T: JsonRpcTransport>(
     mut transport: T,
     snapshot_tx: watch::Sender<Option<Result<ProviderSnapshot, AdapterError>>>,
     _shutdown_rx: watch::Receiver<bool>,
-) {
+) -> bool {
     // --- Handshake ---
     // The actor owns all transport I/O; handshake reads happen sequentially here
     // before the main read loop starts.
     if let Err(e) = do_handshake(&state, &mut transport, &snapshot_tx).await {
         // Signal the error kind so refresh() returns the right variant
         let _ = snapshot_tx.send(Some(Err(e)));
-        return;
+        return false;
     }
 
     // --- Main read loop: push notifications and ad-hoc responses ---
@@ -513,6 +518,8 @@ async fn run_actor<T: JsonRpcTransport>(
             }
         }
     }
+
+    true
 }
 
 // ---------------------------------------------------------------------------

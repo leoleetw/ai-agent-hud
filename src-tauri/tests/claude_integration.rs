@@ -650,16 +650,18 @@ fn concurrent_collectors_leave_one_complete_valid_snapshot() {
     ));
 }
 
+/// Two threads call `install_collector` concurrently after a first successful
+/// install has already written metadata.  Neither thread must panic or produce
+/// corrupt JSON; both threads must return `Ok(...)` (either `AlreadyInstalled`
+/// or `Installed` from a recovered pending-metadata transaction).
 #[test]
-fn atomic_write_json_retries_on_transient_file_lock_failures() {
+fn concurrent_installs_both_complete_without_corruption() {
     let dir = tempdir().unwrap();
     let paths = Arc::new(paths(dir.path()));
 
-    // First installation creates the files
+    // First installation creates the metadata and settings files.
     install_collector(&paths).unwrap();
 
-    // Run multiple concurrent installations to create file lock contention.
-    // All should succeed because atomic_write_json now retries on lock failures.
     let barrier = Arc::new(Barrier::new(3));
     let mut handles = Vec::new();
 
@@ -668,31 +670,31 @@ fn atomic_write_json_retries_on_transient_file_lock_failures() {
         let barrier = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
             barrier.wait();
-            // Try to reinstall - will call atomic_write_json on settings and metadata
-            // Under Windows with antivirus/indexer, this creates transient lock failures
-            // The retry logic should make this reliable
-            let result = install_collector(&paths);
-            result.is_ok()
+            install_collector(&paths)
         }));
     }
 
     barrier.wait();
 
-    let mut success_count = 0;
-    for handle in handles {
-        if handle.join().unwrap() {
-            success_count += 1;
-        }
-    }
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|h| h.join().expect("thread must not panic"))
+        .collect();
 
-    // With retry logic, both concurrent installations should succeed
-    // (or at least be consistent with prior calls in this test)
-    assert_eq!(success_count, 2, "Both concurrent installs should succeed");
+    // Both concurrent calls must return Ok(...) — neither may panic or error out.
+    let both_ok = results.iter().all(|r| r.is_ok());
+    assert!(
+        both_ok,
+        "both concurrent installs must return Ok; got: {:?}",
+        results
+    );
 
-    // Verify metadata still exists and is valid
-    assert!(paths.metadata_path.exists());
-    let final_metadata = read_json(&paths.metadata_path);
-    assert_eq!(final_metadata["schema_version"], 1);
+    // settings.json must contain valid JSON (no partial writes or corruption).
+    let raw = fs::read(&paths.settings_path).unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&raw).is_ok(),
+        "settings.json must be valid JSON after concurrent installs"
+    );
 }
 
 #[test]

@@ -297,7 +297,9 @@ pub fn restore_collector(
     let managed_command = managed_collector_command(&paths.executable_path)?;
     let mut metadata = read_metadata(paths)?;
     validate_metadata(&metadata, &managed_command)?;
-    let mut settings = read_settings_or_empty(&paths.settings_path)?;
+    // Read the raw bytes so we can CAS-check them before the final write.
+    let settings_bytes_before = read_raw_or_empty(&paths.settings_path)?;
+    let mut settings = parse_settings_bytes(&settings_bytes_before)?;
     if metadata.state == MetadataState::Restoring && previous_settings_match(&settings, &metadata) {
         fs::remove_file(&paths.metadata_path).map_err(|_| ClaudeIntegrationError::Storage)?;
         return Ok(RestoreOutcome::Restored);
@@ -351,6 +353,8 @@ pub fn restore_collector(
         }
         Some(_) => return Err(ClaudeIntegrationError::MetadataMismatch),
     }
+    // CAS: verify settings.json has not changed since our initial read.
+    cas_check_settings(&paths.settings_path, &settings_bytes_before)?;
     atomic_write_json(&paths.settings_path, &settings)?;
     fs::remove_file(&paths.metadata_path).map_err(|_| ClaudeIntegrationError::Storage)?;
     Ok(RestoreOutcome::Restored)
@@ -804,20 +808,6 @@ fn cas_check_settings(path: &Path, before: &[u8]) -> Result<(), ClaudeIntegratio
         return Err(ClaudeIntegrationError::ConcurrentModification);
     }
     Ok(())
-}
-
-fn read_settings_or_empty(path: &Path) -> Result<Value, ClaudeIntegrationError> {
-    match read_capped(path, MAX_SETTINGS_BYTES)? {
-        None => Ok(Value::Object(Map::new())),
-        Some(bytes) => {
-            let value: Value =
-                serde_json::from_slice(&bytes).map_err(|_| ClaudeIntegrationError::Malformed)?;
-            if !value.is_object() {
-                return Err(ClaudeIntegrationError::UnsupportedSettings);
-            }
-            Ok(value)
-        }
-    }
 }
 
 fn read_metadata(

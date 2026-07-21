@@ -1,0 +1,12 @@
+{
+  "primary": {
+    "usedPercent": 45.0,
+    "resetsAt": 1785081600,
+    "windowDurationMinutes": 300
+  },
+  "secondary": {
+    "usedPercent": 23.0,
+    "resetsAt": 1785342600,
+    "windowDurationMinutes": 10080
+  }
+}

@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+}
+
+/* Widget theme variables */
+:root {
+  --widget-bg: rgba(15, 15, 15, 0.92);
+  --widget-text: #e8e8e8;
+  --widget-border: rgba(255, 255, 255, 0.08);
+  --widget-header-bg: rgba(0, 0, 0, 0.3);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --widget-bg: rgba(245, 245, 245, 0.95);
+    --widget-text: #1a1a1a;
+    --widget-border: rgba(0, 0, 0, 0.08);
+    --widget-header-bg: rgba(0, 0, 0, 0.05);
+  }
+}
+
+#root {
+  background: var(--widget-bg);
+  color: var(--widget-text);
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  min-height: unset;
+}

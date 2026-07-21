@@ -114,8 +114,13 @@ async fn push_notification_updates_cached_snapshot() {
     // Initial refresh to populate cache
     let _ = adapter.refresh().await;
 
-    // Give the push notification time to be processed
-    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+    // Wait for the push notification to be processed by the background actor.
+    // We watch the snapshot channel for a change rather than sleeping.
+    let mut rx = adapter.snapshot_receiver();
+    tokio::time::timeout(tokio::time::Duration::from_secs(1), rx.changed())
+        .await
+        .expect("timed out waiting for push notification to be processed")
+        .expect("snapshot channel closed unexpectedly");
 
     let snapshot = adapter
         .refresh()
@@ -149,8 +154,8 @@ async fn push_notification_updates_cached_snapshot() {
 
 #[tokio::test(start_paused = true)]
 async fn request_timeout_returns_unavailable() {
-    // Server that never responds to rateLimits/read
-    let server = FakeCodexServer::new().with_rate_limits_response_delayed(); // never responds
+    // Server that never responds to rateLimits/read (stays alive, never closes)
+    let server = FakeCodexServer::new().with_rate_limits_response_delayed();
     let adapter = CodexAdapter::with_fake_server(server).await;
 
     // Advance time past the 5-second timeout
@@ -159,11 +164,8 @@ async fn request_timeout_returns_unavailable() {
     let result = adapter.refresh().await;
 
     assert!(
-        matches!(
-            result,
-            Err(AdapterError::Timeout) | Err(AdapterError::Unavailable)
-        ),
-        "expected Timeout or Unavailable, got {:?}",
+        matches!(result, Err(AdapterError::Timeout)),
+        "expected Timeout, got {:?}",
         result
     );
 }

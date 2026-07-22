@@ -60,9 +60,14 @@ export function Widget(): React.ReactElement {
   return (
     <div className="flex flex-col" data-testid="widget">
       <WindowHeader />
-      <div>
+      <div className="flex flex-col gap-1.5 px-2 pb-2 pt-0.5">
         {enabledProviders.map((snapshot) => (
-          <ProviderRow key={snapshot.provider_id} snapshot={snapshot} />
+          <ProviderRow
+            key={snapshot.provider_id}
+            snapshot={snapshot}
+            showContextUsage={config.show_context_usage ?? true}
+            showCurrentModel={config.show_current_model ?? true}
+          />
         ))}
       </div>
     </div>

@@ -10,6 +10,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
     let refresh_item = MenuItem::with_id(app, "refresh", "Refresh", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
+    let unlock_item = MenuItem::with_id(app, "unlock_controls", "Unlock controls", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let exit_item = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
 
@@ -17,6 +18,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         &show_item,
         &refresh_item,
         &settings_item,
+        &unlock_item,
         &separator,
         &exit_item,
     ])?;
@@ -42,6 +44,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "settings" => {
                 show_main_window(app);
                 let _ = app.emit("open-settings", ());
+            }
+            "unlock_controls" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = crate::window::set_controls_locked(&window, false);
+                }
+                let _ = app.emit("controls-unlocked", ());
+                show_main_window(app);
             }
             "exit" => app.exit(0),
             _ => {}

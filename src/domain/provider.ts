@@ -16,6 +16,8 @@ export interface AppConfig {
   readonly refresh_interval_secs: number;
   readonly opacity_percent: number;
   readonly theme: Theme;
+  readonly show_context_usage?: boolean;
+  readonly show_current_model?: boolean;
   readonly language: Language;
   readonly always_on_top: boolean;
   readonly first_run_state: FirstRunState;
@@ -57,6 +59,10 @@ export interface ProviderSnapshot {
   readonly detected: boolean;
   readonly enabled: boolean;
   readonly version: string | null;
+  readonly current_model?: string | null;
+  readonly context_usage_percentage?: number | null;
+  readonly context_used_tokens?: number | null;
+  readonly context_window_tokens?: number | null;
   readonly status: ProviderStatus;
   readonly limits: readonly UsageLimit[];
   readonly observed_at: string | null;

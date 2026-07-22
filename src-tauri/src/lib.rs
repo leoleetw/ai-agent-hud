@@ -102,6 +102,7 @@ pub fn run() {
             commands::restore_claude_collector,
             commands::show_settings,
             commands::exit_app,
+            commands::set_controls_locked,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tauri application");

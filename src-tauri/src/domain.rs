@@ -93,6 +93,14 @@ pub struct ProviderSnapshot {
     pub detected: bool,
     pub enabled: bool,
     pub version: Option<String>,
+    #[serde(default)]
+    pub current_model: Option<String>,
+    #[serde(default)]
+    pub context_usage_percentage: Option<f64>,
+    #[serde(default)]
+    pub context_used_tokens: Option<u64>,
+    #[serde(default)]
+    pub context_window_tokens: Option<u64>,
     pub status: ProviderStatus,
     pub limits: Vec<UsageLimit>,
     pub observed_at: Option<String>,
@@ -110,6 +118,10 @@ impl ProviderSnapshot {
             detected: true,
             enabled: true,
             version: None,
+            current_model: None,
+            context_usage_percentage: None,
+            context_used_tokens: None,
+            context_window_tokens: None,
             status: ProviderStatus::Ready,
             limits,
             observed_at: None,
@@ -127,6 +139,10 @@ impl ProviderSnapshot {
             detected: false,
             enabled: true,
             version: None,
+            current_model: None,
+            context_usage_percentage: None,
+            context_used_tokens: None,
+            context_window_tokens: None,
             status: ProviderStatus::NotInstalled,
             limits: Vec::new(),
             observed_at: None,
@@ -141,6 +157,13 @@ impl ProviderSnapshot {
         }
         if self.display_name.trim().is_empty() {
             return Err(DomainError::EmptyDisplayName);
+        }
+        if let Some(context_usage_percentage) = self.context_usage_percentage {
+            if !context_usage_percentage.is_finite()
+                || !(0.0..=100.0).contains(&context_usage_percentage)
+            {
+                return Err(DomainError::InvalidPercentage);
+            }
         }
 
         let mut kinds = HashSet::new();

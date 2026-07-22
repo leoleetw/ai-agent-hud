@@ -68,7 +68,61 @@ impl From<DomainError> for ClaudeSnapshotError {
 #[derive(Deserialize)]
 struct StatuslineInput {
     version: String,
+    model: Option<ModelInput>,
+    context_window: Option<ContextWindowInput>,
     rate_limits: Option<RateLimitsInput>,
+}
+
+#[derive(Deserialize)]
+struct ModelInput {
+    id: Option<String>,
+    display_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ContextWindowInput {
+    used_percentage: Option<f64>,
+    context_window_size: Option<f64>,
+    current_usage: Option<ContextUsageInput>,
+}
+
+#[derive(Deserialize)]
+struct ContextUsageInput {
+    input_tokens: Option<f64>,
+    cache_creation_input_tokens: Option<f64>,
+    cache_read_input_tokens: Option<f64>,
+}
+
+impl ContextWindowInput {
+    fn usage_tokens(&self) -> Option<(u64, u64)> {
+        let context_window_size = self.context_window_size?;
+        if !context_window_size.is_finite() || context_window_size <= 0.0 {
+            return None;
+        }
+        let usage = self.current_usage.as_ref()?;
+        let used_tokens = usage.input_tokens.unwrap_or(0.0)
+            + usage.cache_creation_input_tokens.unwrap_or(0.0)
+            + usage.cache_read_input_tokens.unwrap_or(0.0);
+        if !used_tokens.is_finite() || used_tokens < 0.0 {
+            return None;
+        }
+        Some((used_tokens.round() as u64, context_window_size.round() as u64))
+    }
+
+    fn usage_percentage(&self) -> Option<f64> {
+        if let Some(used_percentage) = self.used_percentage {
+            return Some(used_percentage);
+        }
+
+        let (used_tokens, context_window_size) = self.usage_tokens()?;
+        Some((used_tokens as f64 / context_window_size as f64 * 100.0).min(100.0))
+    }
+}
+
+fn model_name(model: Option<ModelInput>) -> Option<String> {
+    model
+        .and_then(|model| model.display_name.or(model.id))
+        .filter(|name| !name.trim().is_empty())
 }
 
 #[derive(Deserialize)]
@@ -101,12 +155,20 @@ pub fn parse_statusline(
         }
     }
     let timestamp = now.to_rfc3339();
+    let context_window = input
+        .context_window
+        .as_ref()
+        .map(|context| (context.usage_percentage(), context.usage_tokens()));
     let snapshot = ProviderSnapshot {
         provider_id: "claude".to_owned(),
         display_name: "Claude Code".to_owned(),
         detected: true,
         enabled: true,
         version: Some(input.version),
+        current_model: model_name(input.model),
+        context_usage_percentage: context_window.as_ref().and_then(|(percentage, _)| *percentage),
+        context_used_tokens: context_window.as_ref().and_then(|(_, tokens)| tokens.map(|(used, _)| used)),
+        context_window_tokens: context_window.as_ref().and_then(|(_, tokens)| tokens.map(|(_, window)| window)),
         status: if limits.is_empty() {
             ProviderStatus::WaitingForData
         } else {
@@ -315,6 +377,10 @@ fn waiting_snapshot(now: DateTime<Utc>) -> ProviderSnapshot {
         detected: true,
         enabled: true,
         version: None,
+        current_model: None,
+        context_usage_percentage: None,
+        context_used_tokens: None,
+        context_window_tokens: None,
         status: ProviderStatus::WaitingForData,
         limits: Vec::new(),
         observed_at: Some(timestamp.clone()),
@@ -563,6 +629,32 @@ mod tests {
     }
 
     #[test]
+    fn extracts_current_model_and_context_usage_when_present() {
+        let now = Utc.with_ymd_and_hms(2026, 7, 20, 12, 0, 0).unwrap();
+        let snapshot = parse_statusline(
+            r#"{"version":"1","model":{"id":"claude-sonnet-4-5","display_name":"Claude Sonnet 4.5"},"context_window":{"used_percentage":42.4}}"#,
+            now,
+        )
+        .unwrap();
+
+        assert_eq!(snapshot.current_model.as_deref(), Some("Claude Sonnet 4.5"));
+        assert_eq!(snapshot.context_usage_percentage, Some(42.4));
+    }
+
+    #[test]
+    fn derives_model_and_context_usage_from_optional_statusline_fields() {
+        let now = Utc.with_ymd_and_hms(2026, 7, 20, 12, 0, 0).unwrap();
+        let snapshot = parse_statusline(
+            r#"{"version":"1","model":{"display_name":"Claude Opus"},"context_window":{"context_window_size":200000,"current_usage":{"input_tokens":10000,"cache_creation_input_tokens":5000,"cache_read_input_tokens":5000}}}"#,
+            now,
+        )
+        .unwrap();
+
+        assert_eq!(snapshot.current_model.as_deref(), Some("Claude Opus"));
+        assert_eq!(snapshot.context_usage_percentage, Some(10.0));
+    }
+
+    #[test]
     fn rejects_oversized_and_invalid_limit_inputs() {
         let now = Utc.with_ymd_and_hms(2026, 7, 20, 12, 0, 0).unwrap();
         assert!(parse_statusline(&" ".repeat(256 * 1024 + 1), now).is_err());
@@ -616,7 +708,11 @@ mod tests {
 
         let value: Value = serde_json::from_slice(&std::fs::read(store.path()).unwrap()).unwrap();
         let object = value.as_object().unwrap();
-        assert_eq!(object.len(), 10);
+        assert_eq!(object.len(), 14);
+        assert!(object.contains_key("current_model"));
+        assert!(object.contains_key("context_usage_percentage"));
+        assert!(object.contains_key("context_used_tokens"));
+        assert!(object.contains_key("context_window_tokens"));
         for private in ["cwd", "session_id", "transcript_path", "rate_limits"] {
             assert!(!object.contains_key(private));
         }
@@ -648,6 +744,10 @@ mod tests {
                 detected: true,
                 enabled: true,
                 version: Some("1".to_owned()),
+                current_model: None,
+                context_usage_percentage: None,
+                context_used_tokens: None,
+                context_window_tokens: None,
                 status: crate::domain::ProviderStatus::WaitingForData,
                 limits: Vec::new(),
                 observed_at: Some(ts_str.clone()),
@@ -711,6 +811,10 @@ mod tests {
                     detected: true,
                     enabled: true,
                     version: Some("1".to_owned()),
+                    current_model: None,
+                    context_usage_percentage: None,
+                    context_used_tokens: None,
+                    context_window_tokens: None,
                     status: crate::domain::ProviderStatus::WaitingForData,
                     limits: Vec::new(),
                     observed_at: Some(ts_str.clone()),

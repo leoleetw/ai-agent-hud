@@ -26,6 +26,11 @@ const en = {
       used_percent: "{{value}}% used",
     },
 
+    context: {
+      used: "Context {{value}}%",
+      label: "Context",
+    },
+
     freshness: {
       last_updated: "Updated {{time}} ago",
       just_now: "Just now",
@@ -45,6 +50,7 @@ const en = {
     settings: {
       title: "Settings",
       appearance: "Appearance",
+      behavior: "Behavior",
       theme: {
         label: "Theme",
         system: "System",
@@ -62,6 +68,8 @@ const en = {
         label: "Opacity (%)",
       },
       always_on_top: "Always on top",
+      show_context_usage: "Show context usage",
+      show_current_model: "Show current model",
       polling: {
         label: "Polling interval",
         twenty_sec: "20 seconds",
@@ -134,6 +142,11 @@ const zhTW = {
       used_percent: "已用 {{value}}%",
     },
 
+    context: {
+      used: "Context {{value}}%",
+      label: "Context",
+    },
+
     freshness: {
       last_updated: "{{time}}前更新",
       just_now: "剛剛",
@@ -153,6 +166,7 @@ const zhTW = {
     settings: {
       title: "設定",
       appearance: "外觀",
+      behavior: "行為",
       theme: {
         label: "主題",
         system: "跟隨系統",
@@ -170,6 +184,8 @@ const zhTW = {
         label: "不透明度 (%)",
       },
       always_on_top: "視窗置頂",
+      show_context_usage: "顯示 Context 用量",
+      show_current_model: "顯示目前模型",
       polling: {
         label: "輪詢間隔",
         twenty_sec: "20 秒",

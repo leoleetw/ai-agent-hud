@@ -5,9 +5,11 @@ import { Widget } from "../components/Widget";
 import { Settings } from "../settings/Settings";
 import { ClaudeConsent } from "../onboarding/ClaudeConsent";
 import { useWindowChrome } from "../hooks/useWindowChrome";
+import { useAppearance } from "../hooks/useAppearance";
 
 function AppContent(): React.ReactElement {
   const { hudState } = useHudContext();
+  useAppearance(hudState.phase === "ready" ? hudState.config : undefined);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {

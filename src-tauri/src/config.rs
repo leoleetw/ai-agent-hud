@@ -12,9 +12,9 @@ const SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
-    #[default]
     System,
     Light,
+    #[default]
     Dark,
     Oled,
 }
@@ -59,6 +59,8 @@ pub struct AppConfig {
     pub refresh_interval_secs: u32,
     pub opacity_percent: u8,
     pub theme: Theme,
+    pub show_context_usage: bool,
+    pub show_current_model: bool,
     pub language: Language,
     pub always_on_top: bool,
     pub first_run_state: FirstRunState,
@@ -71,8 +73,10 @@ impl Default for AppConfig {
         Self {
             schema_version: SCHEMA_VERSION,
             refresh_interval_secs: 20,
-            opacity_percent: 92,
-            theme: Theme::System,
+            opacity_percent: 90,
+            theme: Theme::Dark,
+            show_context_usage: true,
+            show_current_model: true,
             language: Language::System,
             always_on_top: true,
             first_run_state: FirstRunState::Pending,
@@ -226,9 +230,12 @@ mod tests {
     fn defaults_match_product_decisions() {
         let config = AppConfig::default();
         assert_eq!(config.refresh_interval_secs, 20);
-        assert_eq!(config.opacity_percent, 92);
+        assert_eq!(config.opacity_percent, 90);
         assert!(config.always_on_top);
+        assert!(config.show_context_usage);
+        assert!(config.show_current_model);
         assert_eq!(config.language, Language::System);
+        assert_eq!(config.theme, Theme::Dark);
     }
 
     #[test]
@@ -254,7 +261,7 @@ mod tests {
     fn defaults_include_versioned_states_and_ordered_providers() {
         let config = AppConfig::default();
         assert_eq!(config.schema_version, 1);
-        assert_eq!(config.theme, Theme::System);
+        assert_eq!(Theme::default(), Theme::Dark);
         assert_eq!(config.first_run_state, FirstRunState::Pending);
         assert_eq!(config.claude_consent_state, ClaudeConsentState::NotAsked);
         assert_eq!(

@@ -8,27 +8,215 @@ body {
   overflow: hidden;
 }
 
-/* Widget theme variables */
-:root {
-  --widget-bg: rgba(15, 15, 15, 0.92);
-  --widget-text: #e8e8e8;
+/* Widget theme variables. Keep every palette complete so switching themes can
+   never retain a value from the previously active palette. */
+:root,
+:root[data-theme="dark"],
+:root[data-theme="system"] {
+  --widget-bg: rgba(17, 17, 22, 0.92);
+  --widget-text: #ececf1;
+  --widget-text-dim: rgba(236, 236, 241, 0.55);
   --widget-border: rgba(255, 255, 255, 0.08);
   --widget-header-bg: rgba(0, 0, 0, 0.3);
   --control-bg: rgba(255, 255, 255, 0.1);
   --control-bg-hover: rgba(255, 255, 255, 0.2);
   --control-border: rgba(255, 255, 255, 0.22);
+
+  /* Brand accent + card surfaces */
+  --accent: #7c6cff;
+  --accent-2: #4f8cff;
+  --card-bg: rgba(255, 255, 255, 0.045);
+  --card-bg-hover: rgba(255, 255, 255, 0.09);
+  --card-border: rgba(255, 255, 255, 0.09);
+  --card-border-hover: rgba(124, 108, 255, 0.45);
+  --overlay-bg: rgba(20, 20, 28, 0.94);
+  --status-warning: #fbbf24;
+
+  /* Usage-bar track + level gradients (0-69 normal, 70-89 warning, 90-100 danger) */
+  --bar-track: rgba(255, 255, 255, 0.13);
+  --bar-normal: linear-gradient(90deg, #22c55e, #4ade80);
+  --bar-warning: linear-gradient(90deg, #f59e0b, #fbbf24);
+  --bar-danger: linear-gradient(90deg, #ef4444, #fb7185);
+
+  /* Settings surfaces */
+  --settings-surface: #121218;
+  --settings-header: #17171f;
+  --settings-card: #1b1b24;
+  --settings-card-hover: #20202b;
+  --settings-divider: rgba(255, 255, 255, 0.075);
+  --settings-focus: rgba(124, 108, 255, 0.42);
+  --settings-error-bg: rgba(239, 68, 68, 0.12);
+  --settings-error-border: rgba(248, 113, 113, 0.3);
+  --settings-error-text: #fca5a5;
+  --settings-thumb-ring: #1b1b24;
+  --settings-primary-start: #6352ce;
+  --settings-primary-end: #3565b3;
+  --settings-primary-text: #ffffff;
+}
+
+:root[data-theme="light"] {
+  --widget-bg: rgba(246, 246, 249, 0.96);
+  --widget-text: #1a1a1f;
+  --widget-text-dim: rgba(26, 26, 31, 0.68);
+  --widget-border: rgba(17, 24, 39, 0.12);
+  --widget-header-bg: rgba(255, 255, 255, 0.72);
+  --control-bg: rgba(17, 24, 39, 0.055);
+  --control-bg-hover: rgba(17, 24, 39, 0.11);
+  --control-border: rgba(17, 24, 39, 0.2);
+  --accent: #6757e8;
+  --accent-2: #3478e5;
+  --card-bg: rgba(17, 24, 39, 0.035);
+  --card-bg-hover: rgba(17, 24, 39, 0.07);
+  --card-border: rgba(17, 24, 39, 0.1);
+  --card-border-hover: rgba(103, 87, 232, 0.52);
+  --overlay-bg: rgba(248, 248, 251, 0.96);
+  --status-warning: #92400e;
+  --bar-track: rgba(17, 24, 39, 0.11);
+  --bar-normal: linear-gradient(90deg, #16a34a, #22c55e);
+  --bar-warning: linear-gradient(90deg, #d97706, #f59e0b);
+  --bar-danger: linear-gradient(90deg, #dc2626, #f43f5e);
+  --settings-surface: #f3f3f7;
+  --settings-header: #fbfbfd;
+  --settings-card: #ffffff;
+  --settings-card-hover: #f8f8fc;
+  --settings-divider: rgba(17, 24, 39, 0.1);
+  --settings-focus: rgba(103, 87, 232, 0.28);
+  --settings-error-bg: rgba(220, 38, 38, 0.07);
+  --settings-error-border: rgba(220, 38, 38, 0.22);
+  --settings-error-text: #b91c1c;
+  --settings-thumb-ring: #ffffff;
+  --settings-primary-start: #6352ce;
+  --settings-primary-end: #3565b3;
+  --settings-primary-text: #ffffff;
+}
+
+:root[data-theme="oled"] {
+  --widget-bg: #000000;
+  --widget-text: #e8e8ed;
+  --widget-text-dim: rgba(232, 232, 237, 0.5);
+  --widget-border: rgba(255, 255, 255, 0.055);
+  --widget-header-bg: #000000;
+  --control-bg: #0a0a0d;
+  --control-bg-hover: #121218;
+  --control-border: rgba(255, 255, 255, 0.13);
+  --accent: #7567e8;
+  --accent-2: #477fd6;
+  --card-bg: #050507;
+  --card-bg-hover: #0a0a0e;
+  --card-border: rgba(255, 255, 255, 0.045);
+  --card-border-hover: rgba(117, 103, 232, 0.36);
+  --overlay-bg: rgba(0, 0, 0, 0.97);
+  --status-warning: #fbbf24;
+  --bar-track: #111116;
+  --bar-normal: linear-gradient(90deg, #1b9d4b, #35b862);
+  --bar-warning: linear-gradient(90deg, #c57a08, #df9d1b);
+  --bar-danger: linear-gradient(90deg, #d83b3b, #e85f76);
+  --settings-surface: #000000;
+  --settings-header: #000000;
+  --settings-card: #050507;
+  --settings-card-hover: #09090c;
+  --settings-divider: rgba(255, 255, 255, 0.05);
+  --settings-focus: rgba(117, 103, 232, 0.34);
+  --settings-error-bg: rgba(239, 68, 68, 0.09);
+  --settings-error-border: rgba(248, 113, 113, 0.22);
+  --settings-error-text: #ef9292;
+  --settings-thumb-ring: #000000;
+  --settings-primary-start: #6352ce;
+  --settings-primary-end: #3565b3;
+  --settings-primary-text: #ffffff;
 }
 
 @media (prefers-color-scheme: light) {
-  :root {
-    --widget-bg: rgba(245, 245, 245, 0.95);
-    --widget-text: #1a1a1a;
-    --widget-border: rgba(0, 0, 0, 0.08);
-    --widget-header-bg: rgba(0, 0, 0, 0.05);
-    --control-bg: rgba(0, 0, 0, 0.06);
-    --control-bg-hover: rgba(0, 0, 0, 0.13);
-    --control-border: rgba(0, 0, 0, 0.18);
+  :root[data-theme="system"] {
+    --widget-bg: rgba(246, 246, 249, 0.96);
+    --widget-text: #1a1a1f;
+    --widget-text-dim: rgba(26, 26, 31, 0.68);
+    --widget-border: rgba(17, 24, 39, 0.12);
+    --widget-header-bg: rgba(255, 255, 255, 0.72);
+    --control-bg: rgba(17, 24, 39, 0.055);
+    --control-bg-hover: rgba(17, 24, 39, 0.11);
+    --control-border: rgba(17, 24, 39, 0.2);
+    --accent: #6757e8;
+    --accent-2: #3478e5;
+    --card-bg: rgba(17, 24, 39, 0.035);
+    --card-bg-hover: rgba(17, 24, 39, 0.07);
+    --card-border: rgba(17, 24, 39, 0.1);
+    --card-border-hover: rgba(103, 87, 232, 0.52);
+    --overlay-bg: rgba(248, 248, 251, 0.96);
+    --status-warning: #92400e;
+    --bar-track: rgba(17, 24, 39, 0.11);
+    --bar-normal: linear-gradient(90deg, #16a34a, #22c55e);
+    --bar-warning: linear-gradient(90deg, #d97706, #f59e0b);
+    --bar-danger: linear-gradient(90deg, #dc2626, #f43f5e);
+    --settings-surface: #f3f3f7;
+    --settings-header: #fbfbfd;
+    --settings-card: #ffffff;
+    --settings-card-hover: #f8f8fc;
+    --settings-divider: rgba(17, 24, 39, 0.1);
+    --settings-focus: rgba(103, 87, 232, 0.28);
+    --settings-error-bg: rgba(220, 38, 38, 0.07);
+    --settings-error-border: rgba(220, 38, 38, 0.22);
+    --settings-error-text: #b91c1c;
+    --settings-thumb-ring: #ffffff;
+    --settings-primary-start: #6352ce;
+    --settings-primary-end: #3565b3;
+    --settings-primary-text: #ffffff;
   }
+}
+
+/* Provider card */
+.provider-card {
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  transition:
+    background-color 0.13s ease,
+    border-color 0.13s ease;
+}
+.provider-card:hover {
+  background: var(--card-bg-hover);
+  border-color: var(--card-border-hover);
+}
+
+.status-warning {
+  color: var(--status-warning);
+}
+
+.context-warning {
+  color: var(--status-warning);
+}
+
+.context-critical {
+  color: #f87171;
+}
+
+/* Usage bar */
+.usage-track {
+  background: var(--bar-track);
+}
+.usage-fill {
+  border-radius: 9999px;
+  transition: width 0.25s ease;
+}
+.usage-fill[data-level="normal"] {
+  background: var(--bar-normal);
+}
+.usage-fill[data-level="warning"] {
+  background: var(--bar-warning);
+}
+.usage-fill[data-level="danger"] {
+  background: var(--bar-danger);
+}
+
+/* Reset-time reveal (shown on limit-row hover; overlays the bar, no reflow) */
+.reset-overlay {
+  background: var(--overlay-bg);
+  color: var(--widget-text);
+}
+
+/* Brand mark in the header */
+.brand-dot {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
 }
 
 /* Make buttons and form controls look interactive (Tailwind's preflight
@@ -77,6 +265,302 @@ body {
   width: 320px;
   background: var(--widget-bg);
   color: var(--widget-text);
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family:
+    system-ui,
+    -apple-system,
+    sans-serif;
   font-size: 13px;
+  opacity: var(--widget-opacity, 0.92);
+}
+
+/* Settings: compact grouped cards sized to the fixed WebView window. */
+.settings-shell {
+  width: 320px;
+  min-height: 100vh;
+  background: var(--settings-surface);
+  color: var(--widget-text);
+}
+
+.settings-header {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  padding: 7px 10px 7px 16px;
+  border-bottom: 1px solid var(--settings-divider);
+  background: var(--settings-header);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.settings-close {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-color: transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--widget-text-dim);
+  font-size: 21px;
+  line-height: 1;
+  padding: 0;
+}
+
+.settings-close:hover {
+  background: var(--control-bg-hover);
+  color: var(--widget-text);
+}
+
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  box-sizing: border-box;
+  padding: 14px;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.settings-section h2 {
+  margin: 0 4px;
+  color: var(--widget-text-dim);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.055em;
+  line-height: 1.3;
+  text-transform: uppercase;
+}
+
+.settings-card {
+  overflow: hidden;
+  border: 1px solid var(--settings-divider);
+  border-radius: 10px;
+  background: var(--settings-card);
+}
+
+.settings-field,
+.settings-provider {
+  display: grid;
+  min-height: 44px;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  gap: 9px;
+}
+
+.settings-field {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.settings-field + .settings-field,
+.settings-provider + .settings-provider {
+  border-top: 1px solid var(--settings-divider);
+}
+
+.settings-field:hover,
+.settings-provider:hover {
+  background: var(--settings-card-hover);
+}
+
+.settings-field select {
+  width: 128px;
+  min-height: 30px;
+  padding: 4px 27px 4px 8px;
+}
+
+.settings-opacity {
+  grid-template-columns: 1fr;
+  gap: 7px;
+}
+
+.settings-range-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42px;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings-range-wrap output {
+  color: var(--widget-text-dim);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.settings-range-wrap input[type="range"] {
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.settings-range-wrap input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bar-track);
+}
+
+.settings-range-wrap input[type="range"]::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 3px solid var(--settings-thumb-ring);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.settings-range-wrap input[type="range"]:hover::-webkit-slider-thumb {
+  background: var(--accent-2);
+  box-shadow: 0 0 0 2px var(--settings-focus);
+}
+
+.settings-range-wrap input[type="range"]:focus-visible {
+  outline: none;
+}
+
+.settings-range-wrap input[type="range"]:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px var(--settings-focus);
+}
+
+.settings-provider {
+  grid-template-columns: minmax(0, 1fr) auto 18px;
+}
+
+.settings-provider > span:first-child {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-provider > span:nth-child(2) {
+  color: var(--widget-text-dim);
+  font-size: 12px;
+}
+
+.settings-field input[type="checkbox"],
+.settings-provider input[type="checkbox"] {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  place-content: center;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  background: var(--control-bg);
+  cursor: pointer;
+}
+
+.settings-field input[type="checkbox"]::before,
+.settings-provider input[type="checkbox"]::before {
+  width: 9px;
+  height: 5px;
+  border-bottom: 2px solid #ffffff;
+  border-left: 2px solid #ffffff;
+  content: "";
+  opacity: 0;
+  transform: translateY(-1px) rotate(-45deg) scale(0.6);
+  transition:
+    opacity 0.12s ease,
+    transform 0.12s ease;
+}
+
+.settings-field input[type="checkbox"]:checked,
+.settings-provider input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.settings-field input[type="checkbox"]:checked::before,
+.settings-provider input[type="checkbox"]:checked::before {
+  opacity: 1;
+  transform: translateY(-1px) rotate(-45deg) scale(1);
+}
+
+.settings-field input[type="checkbox"]:focus-visible,
+.settings-provider input[type="checkbox"]:focus-visible,
+.settings-field select:focus-visible,
+.settings-actions button:focus-visible,
+.settings-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.settings-error {
+  display: block;
+  border: 1px solid var(--settings-error-border);
+  border-radius: 7px;
+  background: var(--settings-error-bg);
+  color: var(--settings-error-text);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 7px 9px;
+}
+
+.settings-opacity .settings-error {
+  grid-column: 1 / -1;
+}
+
+.settings-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.settings-actions button {
+  min-height: 34px;
+  border-radius: 8px;
+  font-weight: 650;
+}
+
+.settings-actions .btn-primary {
+  background: linear-gradient(
+    135deg,
+    var(--settings-primary-start),
+    var(--settings-primary-end)
+  );
+  color: var(--settings-primary-text);
+  box-shadow: 0 5px 14px rgba(79, 70, 229, 0.18);
+}
+
+.settings-actions .btn-primary:hover {
+  background: linear-gradient(
+    135deg,
+    var(--settings-primary-end),
+    var(--settings-primary-start)
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  .provider-card,
+  .usage-fill,
+  .reset-overlay,
+  .settings-field,
+  .settings-provider,
+  .settings-close,
+  .settings-actions button,
+  .settings-field select,
+  .settings-field input,
+  .settings-provider input,
+  .settings-field input[type="checkbox"]::before,
+  .settings-provider input[type="checkbox"]::before {
+    animation: none;
+    transition: none;
+  }
 }

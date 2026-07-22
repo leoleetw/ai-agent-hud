@@ -38,3 +38,7 @@ export async function showSettings(): Promise<void> {
 export async function exitApp(): Promise<void> {
   return invoke("exit_app");
 }
+
+export async function setControlsLocked(locked: boolean): Promise<void> {
+  return invoke("set_controls_locked", { locked });
+}

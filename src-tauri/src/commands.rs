@@ -149,6 +149,15 @@ pub fn exit_app(app: AppHandle) -> Result<(), CommandError> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn set_controls_locked(app: AppHandle, locked: bool) -> Result<(), CommandError> {
+    if let Some(window) = app.get_webview_window("main") {
+        crate::window::set_controls_locked(&window, locked)
+            .map_err(|error| CommandError::Window(error.to_string()))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

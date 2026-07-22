@@ -6,15 +6,15 @@
 //! The real implementation spawns the process; tests inject a
 //! [`FakeCodexServer`] via [`CodexAdapter::with_fake_server`].
 
-use std::collections::HashMap;
+use std::{collections::HashMap, fs, path::{Path, PathBuf}, time::SystemTime};
 use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
-use tokio::sync::{oneshot, watch, Mutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
 use tokio::time::{timeout, Duration};
 
 use crate::domain::{LimitKind, ProviderSnapshot, UsageLimit};
@@ -240,7 +240,32 @@ pub(crate) trait JsonRpcTransport: Send + 'static {
 
 struct ChildTransport {
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdout: CancellationSafeLineReader<ChildStdout>,
+}
+
+struct CancellationSafeLineReader<R> {
+    inner: BufReader<R>,
+    buffer: Vec<u8>,
+}
+
+impl<R: AsyncRead + Unpin> CancellationSafeLineReader<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            inner: BufReader::new(reader),
+            buffer: Vec::new(),
+        }
+    }
+
+    async fn read_line(&mut self) -> std::io::Result<Option<String>> {
+        let bytes_read = self.inner.read_until(b'\n', &mut self.buffer).await?;
+        if bytes_read == 0 && self.buffer.is_empty() {
+            return Ok(None);
+        }
+        let line = std::mem::take(&mut self.buffer);
+        String::from_utf8(line)
+            .map(Some)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    }
 }
 
 impl ChildTransport {
@@ -249,7 +274,7 @@ impl ChildTransport {
         let stdout = child.stdout.take()?;
         Some(Self {
             stdin,
-            stdout: BufReader::new(stdout),
+            stdout: CancellationSafeLineReader::new(stdout),
         })
     }
 }
@@ -262,13 +287,7 @@ impl JsonRpcTransport for ChildTransport {
     }
 
     async fn read_line(&mut self) -> std::io::Result<Option<String>> {
-        let mut buf = String::new();
-        let n = self.stdout.read_line(&mut buf).await?;
-        if n == 0 {
-            Ok(None) // EOF
-        } else {
-            Ok(Some(buf))
-        }
+        self.stdout.read_line().await
     }
 }
 
@@ -279,6 +298,7 @@ impl JsonRpcTransport for ChildTransport {
 struct ActorState {
     next_id: u64,
     pending: HashMap<u64, oneshot::Sender<Value>>,
+    active_refreshes: usize,
     cached: Option<RateLimitsResult>,
     /// Messages recorded for test assertions (all written messages).
     /// Kept in production to allow integration-test helpers to compile;
@@ -291,6 +311,7 @@ impl ActorState {
         Self {
             next_id: 1,
             pending: HashMap::new(),
+            active_refreshes: 0,
             cached: None,
             sent: Vec::new(),
         }
@@ -311,11 +332,18 @@ impl ActorState {
 pub struct CodexAdapter {
     /// Shared actor state; used by test-helper methods (`take_sent_messages`).
     state: Arc<Mutex<ActorState>>,
-    /// Watch channel for the latest snapshot result; receiver used by refresh().
+    /// Watch channel for the latest snapshot result, including push updates.
     snapshot_rx: watch::Receiver<Option<Result<ProviderSnapshot, AdapterError>>>,
+    command_tx: mpsc::Sender<ActorCommand>,
     not_installed: bool,
     /// Shutdown signal sender; dropping this or sending `true` triggers graceful shutdown.
     _shutdown_tx: watch::Sender<bool>,
+}
+
+enum ActorCommand {
+    Refresh {
+        reply: oneshot::Sender<Result<ProviderSnapshot, AdapterError>>,
+    },
 }
 
 impl CodexAdapter {
@@ -327,6 +355,7 @@ impl CodexAdapter {
         let (snapshot_tx, snapshot_rx) = watch::channel(None);
         let state = Arc::new(Mutex::new(ActorState::new()));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (command_tx, command_rx) = mpsc::channel(32);
 
         let spawn_result = codex_command().spawn();
 
@@ -336,6 +365,7 @@ impl CodexAdapter {
                 Self {
                     state,
                     snapshot_rx,
+                    command_tx,
                     not_installed: true,
                     _shutdown_tx: shutdown_tx,
                 }
@@ -346,10 +376,12 @@ impl CodexAdapter {
                     snapshot_tx,
                     shutdown_rx,
                     Some(child),
+                    command_rx,
                 ));
                 Self {
                     state,
                     snapshot_rx,
+                    command_tx,
                     not_installed: false,
                     _shutdown_tx: shutdown_tx,
                 }
@@ -362,16 +394,23 @@ impl CodexAdapter {
         let (snapshot_tx, snapshot_rx) = watch::channel(None);
         let state = Arc::new(Mutex::new(ActorState::new()));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (command_tx, mut command_rx) = mpsc::channel(32);
         let transport = server.into_transport();
-        tokio::spawn(run_actor(
-            Arc::clone(&state),
-            transport,
-            snapshot_tx,
-            shutdown_rx,
-        ));
+        let actor_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            run_actor(
+                actor_state,
+                transport,
+                snapshot_tx,
+                shutdown_rx,
+                &mut command_rx,
+            )
+            .await
+        });
         Self {
             state,
             snapshot_rx,
+            command_tx,
             not_installed: false,
             _shutdown_tx: shutdown_tx,
         }
@@ -382,6 +421,12 @@ impl CodexAdapter {
     pub async fn take_sent_messages(&self) -> Vec<Value> {
         let mut guard = self.state.lock().await;
         std::mem::take(&mut guard.sent)
+    }
+
+    /// Return handshake and post-handshake pending request counts for tests.
+    pub async fn pending_request_counts(&self) -> (usize, usize) {
+        let guard = self.state.lock().await;
+        (guard.pending.len(), guard.active_refreshes)
     }
 
     /// Return a clone of the snapshot watch receiver.
@@ -419,26 +464,16 @@ impl ProviderAdapter for CodexAdapter {
             return Ok(ProviderSnapshot::not_installed("codex"));
         }
 
-        // Return latest snapshot from the watch channel.
-        // If it already has a value, return immediately.
-        // If not yet set, wait up to REQUEST_TIMEOUT_SECS for the actor to populate it.
-        let current = self.snapshot_rx.borrow().clone();
-        if let Some(result) = current {
-            return result;
-        }
-
-        // Wait for the watch channel to be updated with Some(result).
-        let mut rx = self.snapshot_rx.clone();
-        let wait = async {
-            loop {
-                rx.changed().await.map_err(|_| AdapterError::Unavailable)?;
-                if let Some(result) = rx.borrow().clone() {
-                    return result;
-                }
-            }
+        let request = async {
+            let (reply, response) = oneshot::channel();
+            self.command_tx
+                .send(ActorCommand::Refresh { reply })
+                .await
+                .map_err(|_| AdapterError::Unavailable)?;
+            response.await.map_err(|_| AdapterError::Unavailable)?
         };
 
-        timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), wait)
+        timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), request)
             .await
             .map_err(|_| AdapterError::Timeout)?
     }
@@ -455,6 +490,7 @@ async fn run_restart_loop(
     snapshot_tx: watch::Sender<Option<Result<ProviderSnapshot, AdapterError>>>,
     mut shutdown_rx: watch::Receiver<bool>,
     first_child: Option<Child>,
+    mut command_rx: mpsc::Receiver<ActorCommand>,
 ) {
     let mut backoff_index = 0usize;
     let mut child_opt = first_child;
@@ -488,6 +524,7 @@ async fn run_restart_loop(
                 transport,
                 snapshot_tx.clone(),
                 shutdown_rx.clone(),
+                &mut command_rx,
             ) => {
                 // Actor exited (process died); apply backoff and reconnect
                 success
@@ -511,9 +548,23 @@ async fn run_restart_loop(
             .unwrap_or(120);
         backoff_index = (backoff_index + 1).min(BACKOFF_SCHEDULE_SECS.len() - 1);
 
-        if secs > 0 {
-            tokio::time::sleep(Duration::from_secs(secs)).await;
+        if !wait_for_backoff_or_shutdown(secs, &mut shutdown_rx).await {
+            break;
         }
+    }
+}
+
+async fn wait_for_backoff_or_shutdown(secs: u64, shutdown_rx: &mut watch::Receiver<bool>) -> bool {
+    if *shutdown_rx.borrow() {
+        return false;
+    }
+    if secs == 0 {
+        return true;
+    }
+
+    tokio::select! {
+        _ = tokio::time::sleep(Duration::from_secs(secs)) => true,
+        changed = shutdown_rx.changed() => changed.is_ok() && !*shutdown_rx.borrow(),
     }
 }
 
@@ -525,7 +576,8 @@ async fn run_actor<T: JsonRpcTransport>(
     state: Arc<Mutex<ActorState>>,
     mut transport: T,
     snapshot_tx: watch::Sender<Option<Result<ProviderSnapshot, AdapterError>>>,
-    _shutdown_rx: watch::Receiver<bool>,
+    mut shutdown_rx: watch::Receiver<bool>,
+    command_rx: &mut mpsc::Receiver<ActorCommand>,
 ) -> bool {
     // --- Handshake ---
     // The actor owns all transport I/O; handshake reads happen sequentially here
@@ -539,11 +591,47 @@ async fn run_actor<T: JsonRpcTransport>(
     // --- Main read loop: push notifications and ad-hoc responses ---
     // The actor is the sole consumer of transport; responses are routed to
     // pending oneshot senders registered by callers.
+    let mut refresh_replies: HashMap<u64, oneshot::Sender<Result<ProviderSnapshot, AdapterError>>> =
+        HashMap::new();
     loop {
-        let line = match transport.read_line().await {
-            Ok(Some(l)) => l,
-            Ok(None) => break, // EOF — process exited
-            Err(_) => break,
+        let line = tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            command = command_rx.recv() => {
+                let Some(ActorCommand::Refresh { reply }) = command else {
+                    break;
+                };
+                refresh_replies.retain(|_, pending_reply| !pending_reply.is_closed());
+                state.lock().await.active_refreshes = refresh_replies.len();
+                if reply.is_closed() {
+                    continue;
+                }
+                let id = {
+                    let mut guard = state.lock().await;
+                    guard.next_id()
+                };
+                let request = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "account/rateLimits/read",
+                    "params": {}
+                });
+                if let Err(error) = send_message(&state, &mut transport, &request).await {
+                    let _ = reply.send(Err(error));
+                    break;
+                }
+                refresh_replies.insert(id, reply);
+                state.lock().await.active_refreshes = refresh_replies.len();
+                continue;
+            }
+            line = transport.read_line() => match line {
+                Ok(Some(line)) => line,
+                Ok(None) | Err(_) => break,
+            }
         };
 
         let trimmed = line.trim_end_matches('\n');
@@ -574,6 +662,19 @@ async fn run_actor<T: JsonRpcTransport>(
 
         // Response to a pending request — route via pending map
         if let Some(id) = msg["id"].as_u64() {
+            if let Some(reply) = refresh_replies.remove(&id) {
+                state.lock().await.active_refreshes = refresh_replies.len();
+                let result = parse_snapshot(msg["result"].clone());
+                if let Ok((rate_limits, snapshot)) = &result {
+                    {
+                        let mut guard = state.lock().await;
+                        guard.cached = Some(rate_limits.clone());
+                    }
+                    let _ = snapshot_tx.send(Some(Ok(snapshot.clone())));
+                }
+                let _ = reply.send(result.map(|(_, snapshot)| snapshot));
+                continue;
+            }
             let mut guard = state.lock().await;
             if let Some(tx) = guard.pending.remove(&id) {
                 let _ = tx.send(msg["result"].clone());
@@ -581,7 +682,62 @@ async fn run_actor<T: JsonRpcTransport>(
         }
     }
 
+    for (_, reply) in refresh_replies {
+        let _ = reply.send(Err(AdapterError::Unavailable));
+    }
+    state.lock().await.active_refreshes = 0;
+
     true
+}
+
+fn parse_snapshot(result: Value) -> Result<(RateLimitsResult, ProviderSnapshot), AdapterError> {
+    let rate_limits = serde_json::from_value::<RateLimitsReadResult>(result)
+        .map_err(|_| AdapterError::ParseFailed)?
+        .into_rate_limits();
+    let limits = map_rate_limits(&rate_limits)?;
+    let mut snapshot = ProviderSnapshot::ready("codex", limits);
+    if let Some((model, used_tokens, context_window)) = latest_session_context() {
+        snapshot.current_model = Some(model);
+        snapshot.context_used_tokens = Some(used_tokens);
+        snapshot.context_window_tokens = Some(context_window);
+        snapshot.context_usage_percentage = Some((used_tokens as f64 / context_window as f64 * 100.0).min(100.0));
+    }
+    Ok((rate_limits, snapshot))
+}
+
+fn latest_session_context() -> Option<(String, u64, u64)> {
+    let root = PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex").join("sessions");
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    collect_newest_session(&root, &mut newest);
+    let (_, path) = newest?;
+    let contents = fs::read_to_string(path).ok()?;
+    let mut model = None;
+    let mut usage = None;
+    for line in contents.lines().rev() {
+        let value: Value = serde_json::from_str(line).ok()?;
+        if model.is_none() && value["type"] == "turn_context" {
+            model = value["payload"]["model"].as_str().map(str::to_owned);
+        }
+        if usage.is_none() && value["type"] == "event_msg" {
+            let info = &value["payload"]["info"];
+            usage = info["last_token_usage"]["total_tokens"].as_u64().zip(info["model_context_window"].as_u64());
+        }
+        if let (Some(model), Some((used, window))) = (&model, usage) {
+            return Some((model.clone(), used, window));
+        }
+    }
+    None
+}
+
+fn collect_newest_session(dir: &Path, newest: &mut Option<(SystemTime, PathBuf)>) {
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() { collect_newest_session(&path, newest); continue; }
+        if path.extension().and_then(|v| v.to_str()) != Some("jsonl") { continue; }
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else { continue; };
+        if newest.as_ref().is_none_or(|(time, _)| modified > *time) { *newest = Some((modified, path)); }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -649,27 +805,30 @@ async fn do_handshake<T: JsonRpcTransport>(
         "method": "account/rateLimits/read",
         "params": {}
     });
-    send_message(state, transport, &rate_req).await?;
+    let operation = async {
+        send_message(state, transport, &rate_req).await?;
 
-    // 5. Read rate limits response with timeout.
-    //    We read directly here (not via the main loop), then pop from pending.
-    let result_val = timeout(
-        Duration::from_secs(REQUEST_TIMEOUT_SECS),
-        read_response_with_id(state, transport, rate_id),
-    )
-    .await
-    .map_err(|_| AdapterError::Timeout)?
-    .map_err(|_| AdapterError::Unavailable)?;
+        // 5. Read rate limits response with timeout. We read directly here
+        // because the actor still exclusively owns the transport.
+        timeout(
+            Duration::from_secs(REQUEST_TIMEOUT_SECS),
+            read_response_with_id(state, transport, rate_id),
+        )
+        .await
+        .map_err(|_| AdapterError::Timeout)?
+        .map_err(|_| AdapterError::Unavailable)
+    }
+    .await;
+
+    // Clean up on every exit path: write error, read error, timeout, or success.
+    state.lock().await.pending.remove(&rate_id);
+    let result_val = operation?;
 
     // The oneshot sender was inserted for routing consistency; discard the receiver.
     drop(rate_rx);
 
     // Parse and cache the result
-    let rate_limits = serde_json::from_value::<RateLimitsReadResult>(result_val)
-        .map_err(|_| AdapterError::ParseFailed)?
-        .into_rate_limits();
-    let limits = map_rate_limits(&rate_limits)?;
-    let snap = ProviderSnapshot::ready("codex", limits);
+    let (rate_limits, snap) = parse_snapshot(result_val)?;
 
     {
         let mut guard = state.lock().await;
@@ -765,9 +924,9 @@ async fn send_message<T: JsonRpcTransport>(
 ///  - responds to `account/rateLimits/read` with pre-loaded JSON
 ///  - optionally sends a push notification after the initial exchange
 pub struct FakeCodexServer {
-    rate_limits_json: Option<String>,
+    rate_limits_json: std::collections::VecDeque<String>,
     push_notification: Option<Value>,
-    never_respond_to_rate_limits: bool,
+    remaining_rate_limit_responses: Option<usize>,
 }
 
 impl Default for FakeCodexServer {
@@ -779,15 +938,28 @@ impl Default for FakeCodexServer {
 impl FakeCodexServer {
     pub fn new() -> Self {
         Self {
-            rate_limits_json: None,
+            rate_limits_json: std::collections::VecDeque::new(),
             push_notification: None,
-            never_respond_to_rate_limits: false,
+            remaining_rate_limit_responses: None,
         }
     }
 
     /// Set the JSON payload to return as the `account/rateLimits/read` result.
     pub fn with_rate_limits_response(mut self, json: &str) -> Self {
-        self.rate_limits_json = Some(json.to_owned());
+        self.rate_limits_json.push_back(json.to_owned());
+        self
+    }
+
+    /// Set successive JSON payloads returned by `account/rateLimits/read`.
+    /// Once exhausted, the final payload is repeated for later reads.
+    pub fn with_rate_limits_responses<'a>(
+        mut self,
+        responses: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        self.rate_limits_json = responses
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<std::collections::VecDeque<_>>();
         self
     }
 
@@ -800,7 +972,13 @@ impl FakeCodexServer {
     /// Never respond to `account/rateLimits/read` (to trigger timeout).
     /// The connection stays alive so that a Timeout (not EOF/Unavailable) is returned.
     pub fn with_rate_limits_response_delayed(mut self) -> Self {
-        self.never_respond_to_rate_limits = true;
+        self.remaining_rate_limit_responses = Some(0);
+        self
+    }
+
+    /// Respond to the handshake read, then leave all refresh reads unanswered.
+    pub fn with_post_handshake_rate_limits_delayed(mut self) -> Self {
+        self.remaining_rate_limit_responses = Some(1);
         self
     }
 
@@ -822,17 +1000,19 @@ pub struct FakeTransport {
 }
 
 struct FakeServerState {
-    rate_limits_json: Option<String>,
+    rate_limits_json: std::collections::VecDeque<String>,
+    last_rate_limits_json: Option<String>,
     push_notification: Option<Value>,
-    never_respond_to_rate_limits: bool,
+    remaining_rate_limit_responses: Option<usize>,
 }
 
 impl FakeTransport {
     fn new(server: FakeCodexServer) -> Self {
         let state = FakeServerState {
             rate_limits_json: server.rate_limits_json,
+            last_rate_limits_json: None,
             push_notification: server.push_notification,
-            never_respond_to_rate_limits: server.never_respond_to_rate_limits,
+            remaining_rate_limit_responses: server.remaining_rate_limit_responses,
         };
         Self {
             to_send: Arc::new(Mutex::new(std::collections::VecDeque::new())),
@@ -869,10 +1049,19 @@ impl JsonRpcTransport for FakeTransport {
             "initialized" => {
                 // No response for notifications
             }
-            "account/rateLimits/read" if !server.never_respond_to_rate_limits => {
+            "account/rateLimits/read" if server.remaining_rate_limit_responses != Some(0) => {
+                if let Some(remaining) = server.remaining_rate_limit_responses.as_mut() {
+                    *remaining -= 1;
+                }
                 let id = msg["id"].clone();
-                let result_val: Value = server
+                let response = server
                     .rate_limits_json
+                    .pop_front()
+                    .or_else(|| server.last_rate_limits_json.clone());
+                if let Some(response) = response.as_ref() {
+                    server.last_rate_limits_json = Some(response.clone());
+                }
+                let result_val: Value = response
                     .as_deref()
                     .and_then(|s| serde_json::from_str(s).ok())
                     .unwrap_or(json!({}));
@@ -919,6 +1108,44 @@ impl JsonRpcTransport for FakeTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fragmented_line_survives_interleaved_command_cancellation() {
+        let (mut writer, reader) = tokio::io::duplex(256);
+        let mut reader = CancellationSafeLineReader::new(reader);
+        writer
+            .write_all(br#"{"jsonrpc":"2.0","id":7,"res"#)
+            .await
+            .unwrap();
+
+        let (command_tx, mut command_rx) = mpsc::channel(1);
+        tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            command_tx.send(()).await.unwrap();
+        });
+        tokio::select! {
+            biased;
+            line = reader.read_line() => panic!("fragment unexpectedly completed: {line:?}"),
+            command = command_rx.recv() => assert_eq!(command, Some(())),
+        }
+
+        writer.write_all(b"ult\":{}}\n").await.unwrap();
+        let line = reader.read_line().await.unwrap().unwrap();
+        assert_eq!(
+            line,
+            r#"{"jsonrpc":"2.0","id":7,"result":{}}"#.to_owned() + "\n"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnect_backoff_is_interrupted_by_shutdown() {
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        shutdown_tx.send(true).unwrap();
+        let started_at = tokio::time::Instant::now();
+
+        assert!(!wait_for_backoff_or_shutdown(120, &mut shutdown_rx).await);
+        assert_eq!(tokio::time::Instant::now(), started_at);
+    }
 
     #[test]
     fn maps_primary_and_secondary_windows_to_limits() {

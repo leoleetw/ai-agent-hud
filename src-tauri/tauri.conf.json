@@ -16,7 +16,7 @@
         "title": "AI Agent HUD",
         "transparent": true,
         "decorations": false,
-        "resizable": true,
+        "resizable": false,
         "visible": false
       }
     ]

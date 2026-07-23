@@ -115,13 +115,26 @@ impl Supervisor {
                 return Err(SupervisorError::DuplicateAdapterId);
             }
         }
-        let (updates, _) = watch::channel(HashMap::new());
         let (interval, _) = watch::channel(Duration::from_secs(interval_secs));
         let (shutdown, _) = watch::channel(false);
+        let adapters: Vec<Arc<dyn ProviderAdapter>> = adapters.into_iter().map(Arc::from).collect();
+        let snapshots: HashMap<String, ProviderSnapshot> = adapters
+            .iter()
+            .map(|adapter| {
+                (
+                    adapter.id().to_owned(),
+                    unavailable_placeholder(adapter.id().to_owned()),
+                )
+            })
+            .collect();
+        // Keep the publication channel consistent with the in-memory state
+        // from the first subscriber. An empty initial channel could otherwise
+        // transiently replace the frontend's bootstrap placeholders.
+        let (updates, _) = watch::channel(snapshots.clone());
         Ok(Self {
-            adapters: adapters.into_iter().map(Arc::from).collect(),
+            adapters,
             state: Arc::new(RwLock::new(SupervisorState {
-                snapshots: HashMap::new(),
+                snapshots,
                 generations: HashMap::new(),
                 poll_backoff: HashMap::new(),
                 current_interval: Duration::from_secs(interval_secs),

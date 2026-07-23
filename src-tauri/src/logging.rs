@@ -5,7 +5,9 @@ use std::{
 };
 
 use tracing_appender::{non_blocking, non_blocking::WorkerGuard, rolling};
-use tracing_subscriber::{fmt::MakeWriter, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+use tracing_subscriber::{
+    fmt::MakeWriter, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter,
+};
 
 static LOG_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
 
@@ -18,7 +20,11 @@ pub fn setup_logging(log_dir: &Path) {
 
     let _ = tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .with(tracing_subscriber::fmt::layer().with_writer(writer).with_ansi(false))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(writer)
+                .with_ansi(false),
+        )
         .try_init();
 }
 
@@ -64,9 +70,7 @@ fn redact_after_prefix(s: String, prefix: &str) -> String {
         result.push_str(&remaining[..idx + prefix.len()]);
         let after = &remaining[idx + prefix.len()..];
         let token_len = after
-            .find(|c: char| {
-                c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']' | '}')
-            })
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']' | '}'))
             .unwrap_or(after.len());
         let token = &after[..token_len];
         if token.len() >= 8 {

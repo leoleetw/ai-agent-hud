@@ -21,26 +21,70 @@ export function useWindowChrome(): void {
     let shown = false;
     let lastW = 0;
     let lastH = 0;
+    let dragging = false;
+    let resizing = false;
+    let applyQueued = false;
 
     const apply = (): void => {
+      // The initial loading row is intentionally shorter than the real HUD.
+      // Keep the native window hidden until bootstrap has rendered real content
+      // so that height can never become stuck at the loading measurement.
+      if (root.querySelector('[data-testid="widget-loading"]')) return;
+      if (dragging || resizing) {
+        applyQueued = true;
+        return;
+      }
       const width = Math.max(1, Math.ceil(root.offsetWidth));
       const height = Math.max(1, Math.ceil(root.offsetHeight));
       if (width === lastW && height === lastH) return;
-      lastW = width;
-      lastH = height;
-      void win.setSize(new LogicalSize(width, height)).then(() => {
-        if (!shown) {
-          shown = true;
-          void win.show().then(() => win.setFocus());
-        }
-      });
+      resizing = true;
+      void win.setSize(new LogicalSize(width, height))
+        .then(() => {
+          // Record the size only after the native operation succeeds. Windows
+          // may reject/ignore resizing while its move loop is active.
+          lastW = width;
+          lastH = height;
+          if (!shown) {
+            shown = true;
+            void win.show().then(() => win.setFocus());
+          }
+        })
+        .catch(() => {
+          applyQueued = true;
+        })
+        .finally(() => {
+          resizing = false;
+          if (applyQueued && !dragging) {
+            applyQueued = false;
+            requestAnimationFrame(apply);
+          }
+        });
+    };
+
+    const handleDragStart = (): void => {
+      dragging = true;
+    };
+    const handleDragEnd = (): void => {
+      dragging = false;
+      // Force a native resize even when the desired DOM dimensions equal the
+      // last attempted dimensions from immediately before the drag.
+      lastW = 0;
+      lastH = 0;
+      applyQueued = false;
+      requestAnimationFrame(apply);
     };
 
     const observer = new ResizeObserver(() => apply());
     observer.observe(root);
+    document.addEventListener("hud-window-drag-start", handleDragStart);
+    document.addEventListener("hud-window-drag-end", handleDragEnd);
     // Measure after the first paint so layout (and web fonts) have settled.
     requestAnimationFrame(apply);
 
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("hud-window-drag-start", handleDragStart);
+      document.removeEventListener("hud-window-drag-end", handleDragEnd);
+    };
   }, []);
 }

@@ -30,9 +30,13 @@ export function ProviderRow({
       Boolean(limit.resets_at) && !Number.isNaN(Date.parse(limit.resets_at!)),
   );
   const hasContext = showContextUsage
-    && context_usage_percentage != null
-    && context_used_tokens != null
-    && context_window_tokens != null;
+    && context_usage_percentage != null;
+  // Older persisted Claude snapshots may contain only the percentage. Keep
+  // the row visible and derive a display-only 200K window until fresh data
+  // with token counts arrives.
+  const displayContextWindow = context_window_tokens ?? 200_000;
+  const displayContextUsed = context_used_tokens
+    ?? Math.round((context_usage_percentage ?? 0) / 100 * displayContextWindow);
   const contextLevel = context_usage_percentage != null && context_usage_percentage > 80
     ? "danger"
     : (context_used_tokens ?? 0) >= 150_000
@@ -74,7 +78,7 @@ export function ProviderRow({
             data-testid="context-usage"
             className={`shrink-0 text-right text-[10px] tabular-nums ${contextLevel === "danger" ? "context-critical" : contextLevel === "warning" ? "context-warning" : "text-[var(--widget-text-dim)]"}`}
           >
-            {formatTokens(context_used_tokens)} / {formatTokens(context_window_tokens)} ({Math.round(context_usage_percentage)}%)
+            {formatTokens(displayContextUsed)} / {formatTokens(displayContextWindow)} ({Math.round(context_usage_percentage)}%)
           </span>
         </div>
       )}

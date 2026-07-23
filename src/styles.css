@@ -178,6 +178,14 @@ body {
   border-color: var(--card-border-hover);
 }
 
+/* Click-through preserves the last :hover state in WebView2. Restore the
+   resting card appearance while locked so the pointer cannot leave a stale
+   highlight behind. */
+.controls-locked .provider-card:hover {
+  background: var(--card-bg);
+  border-color: var(--card-border);
+}
+
 .status-warning {
   color: var(--status-warning);
 }
@@ -212,6 +220,13 @@ body {
 .reset-overlay {
   background: var(--overlay-bg);
   color: var(--widget-text);
+}
+
+/* Native click-through keeps the last hovered DOM node alive. Never leave a
+   transient reset detail visible while the HUD is locked. */
+.controls-locked .reset-overlay {
+  opacity: 0 !important;
+  visibility: hidden;
 }
 
 /* Brand mark in the header */

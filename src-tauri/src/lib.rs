@@ -21,10 +21,7 @@ use tauri::{Emitter, Manager};
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .expect("app data dir unavailable");
+            let app_data_dir = app.path().app_data_dir().expect("app data dir unavailable");
             logging::setup_logging(&app_data_dir.join("logs"));
             let config_store = Arc::new(ConfigStore::new(&app_data_dir));
             let config = config_store.load().unwrap_or_default();

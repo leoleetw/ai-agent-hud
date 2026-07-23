@@ -26,6 +26,10 @@ pub use integration::*;
 
 const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
 const STALE_AFTER: Duration = Duration::minutes(30);
+// Claude statusline payloads may include only `used_percentage` for the
+// context window. Keep the context row usable in that compact form by using
+// Claude's standard 200K context window as a conservative display fallback.
+const DEFAULT_CONTEXT_WINDOW_TOKENS: u64 = 200_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClaudeSnapshotError {
@@ -95,18 +99,30 @@ struct ContextUsageInput {
 
 impl ContextWindowInput {
     fn usage_tokens(&self) -> Option<(u64, u64)> {
-        let context_window_size = self.context_window_size?;
-        if !context_window_size.is_finite() || context_window_size <= 0.0 {
-            return None;
+        let context_window_size = self
+            .context_window_size
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .map(|value| value.round() as u64)
+            .or_else(|| {
+                self.used_percentage
+                    .map(|_| DEFAULT_CONTEXT_WINDOW_TOKENS as u64)
+            })?;
+        if let Some(usage) = self.current_usage.as_ref() {
+            let used_tokens = usage.input_tokens.unwrap_or(0.0)
+                + usage.cache_creation_input_tokens.unwrap_or(0.0)
+                + usage.cache_read_input_tokens.unwrap_or(0.0);
+            if used_tokens.is_finite() && used_tokens >= 0.0 {
+                return Some((used_tokens.round() as u64, context_window_size));
+            }
         }
-        let usage = self.current_usage.as_ref()?;
-        let used_tokens = usage.input_tokens.unwrap_or(0.0)
-            + usage.cache_creation_input_tokens.unwrap_or(0.0)
-            + usage.cache_read_input_tokens.unwrap_or(0.0);
-        if !used_tokens.is_finite() || used_tokens < 0.0 {
-            return None;
-        }
-        Some((used_tokens.round() as u64, context_window_size.round() as u64))
+        self.used_percentage
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|percentage| {
+                (
+                    ((percentage / 100.0) * context_window_size as f64).round() as u64,
+                    context_window_size,
+                )
+            })
     }
 
     fn usage_percentage(&self) -> Option<f64> {
@@ -141,6 +157,17 @@ pub fn parse_statusline(
     raw: &str,
     now: DateTime<Utc>,
 ) -> Result<ProviderSnapshot, ClaudeSnapshotError> {
+    parse_statusline_with_times(raw, now, now)
+}
+
+/// Parse a statusline while keeping the source's update time separate from the
+/// time at which the collector happened to run. This prevents a delayed
+/// statusline from an older Claude session overwriting newer session data.
+pub(crate) fn parse_statusline_with_times(
+    raw: &str,
+    observed_at: DateTime<Utc>,
+    collected_at: DateTime<Utc>,
+) -> Result<ProviderSnapshot, ClaudeSnapshotError> {
     if raw.len() > MAX_SNAPSHOT_BYTES {
         return Err(ClaudeSnapshotError::TooLarge);
     }
@@ -154,7 +181,8 @@ pub fn parse_statusline(
             limits.push(map_window(LimitKind::Weekly, 10_080, window)?);
         }
     }
-    let timestamp = now.to_rfc3339();
+    let observed_timestamp = observed_at.to_rfc3339();
+    let collected_timestamp = collected_at.to_rfc3339();
     let context_window = input
         .context_window
         .as_ref()
@@ -166,17 +194,23 @@ pub fn parse_statusline(
         enabled: true,
         version: Some(input.version),
         current_model: model_name(input.model),
-        context_usage_percentage: context_window.as_ref().and_then(|(percentage, _)| *percentage),
-        context_used_tokens: context_window.as_ref().and_then(|(_, tokens)| tokens.map(|(used, _)| used)),
-        context_window_tokens: context_window.as_ref().and_then(|(_, tokens)| tokens.map(|(_, window)| window)),
+        context_usage_percentage: context_window
+            .as_ref()
+            .and_then(|(percentage, _)| *percentage),
+        context_used_tokens: context_window
+            .as_ref()
+            .and_then(|(_, tokens)| tokens.map(|(used, _)| used)),
+        context_window_tokens: context_window
+            .as_ref()
+            .and_then(|(_, tokens)| tokens.map(|(_, window)| window)),
         status: if limits.is_empty() {
             ProviderStatus::WaitingForData
         } else {
             ProviderStatus::Ready
         },
         limits,
-        observed_at: Some(timestamp.clone()),
-        collected_at: Some(timestamp),
+        observed_at: Some(observed_timestamp),
+        collected_at: Some(collected_timestamp),
         diagnostic_code: None,
     };
     snapshot.validate()?;
@@ -205,6 +239,19 @@ pub fn apply_freshness(
     mut snapshot: ProviderSnapshot,
     now: DateTime<Utc>,
 ) -> Result<ProviderSnapshot, ClaudeSnapshotError> {
+    // Claude reports the reset instant, but does not necessarily emit another
+    // statusline event at that instant. Compute the reset locally so a window
+    // becomes 0% even when no new data arrives.
+    for limit in &mut snapshot.limits {
+        if limit
+            .resets_at
+            .as_deref()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .is_some_and(|reset| now >= reset.with_timezone(&Utc))
+        {
+            limit.used_percentage = 0.0;
+        }
+    }
     if snapshot.limits.is_empty() {
         snapshot.status = ProviderStatus::WaitingForData;
         snapshot.diagnostic_code = None;
@@ -600,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn marks_snapshot_stale_after_thirty_minutes_without_zeroing_limits() {
+    fn marks_snapshot_stale_after_thirty_minutes_and_zeroes_expired_limits() {
         let raw = include_str!("../../tests/fixtures/claude-statusline.json");
         let observed = Utc.with_ymd_and_hms(2026, 7, 20, 12, 0, 0).unwrap();
         let snapshot = parse_statusline(raw, observed).unwrap();
@@ -608,7 +655,7 @@ mod tests {
         let stale = apply_freshness(snapshot, observed + Duration::minutes(31)).unwrap();
 
         assert_eq!(stale.status, ProviderStatus::Stale);
-        assert_eq!(stale.limits[0].used_percentage, 63.0);
+        assert_eq!(stale.limits[0].used_percentage, 0.0);
         assert_eq!(stale.diagnostic_code.as_deref(), Some("snapshot_stale"));
     }
 
@@ -639,6 +686,11 @@ mod tests {
 
         assert_eq!(snapshot.current_model.as_deref(), Some("Claude Sonnet 4.5"));
         assert_eq!(snapshot.context_usage_percentage, Some(42.4));
+        assert_eq!(
+            snapshot.context_window_tokens,
+            Some(super::DEFAULT_CONTEXT_WINDOW_TOKENS)
+        );
+        assert_eq!(snapshot.context_used_tokens, Some(84_800));
     }
 
     #[test]
@@ -913,7 +965,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             updates.borrow().get("claude").unwrap().limits[0].used_percentage,
-            63.0
+            0.0
         );
         tokio::time::timeout(std::time::Duration::from_secs(2), watcher.shutdown())
             .await

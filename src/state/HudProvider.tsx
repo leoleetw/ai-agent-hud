@@ -49,7 +49,10 @@ function hudReducer(state: HudState, action: HudAction): HudState {
       return { phase: "error", message: action.message };
     case "SNAPSHOTS_CHANGED":
       if (state.phase !== "ready") return state;
-      return { ...state, snapshots: action.snapshots };
+      // Provider updates are normally full snapshots, but startup has multiple
+      // producers (polling + file watcher). Merge defensively so a transient
+      // partial publication cannot make an already-known provider card vanish.
+      return { ...state, snapshots: { ...state.snapshots, ...action.snapshots } };
     case "CONFIG_CHANGED":
       if (state.phase !== "ready") return state;
       return { ...state, config: action.config };

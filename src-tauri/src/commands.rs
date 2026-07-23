@@ -72,6 +72,11 @@ fn restore_outcome_str(outcome: RestoreOutcome) -> &'static str {
 pub async fn get_bootstrap_state(
     state: State<'_, HudState>,
 ) -> Result<BootstrapState, CommandError> {
+    // The frontend can request bootstrap before the background scheduler's
+    // first refresh has completed. Perform one synchronous refresh here so
+    // Codex is not missing on the initial render (saving Settings used to
+    // appear to fix this only because it caused a later refresh/event).
+    state.supervisor.refresh_all().await;
     let snapshots = state.supervisor.snapshots().await;
     let config = state.config_store.load()?;
     let installed = state
@@ -136,8 +141,10 @@ pub fn restore_claude_collector(state: State<'_, HudState>) -> Result<String, Co
 #[tauri::command]
 pub async fn show_settings(app: AppHandle) -> Result<(), CommandError> {
     if let Some(win) = app.get_webview_window("main") {
-        win.show().map_err(|e| CommandError::Window(e.to_string()))?;
-        win.set_focus().map_err(|e| CommandError::Window(e.to_string()))?;
+        win.show()
+            .map_err(|e| CommandError::Window(e.to_string()))?;
+        win.set_focus()
+            .map_err(|e| CommandError::Window(e.to_string()))?;
     }
     let _ = app.emit("open-settings", ());
     Ok(())
@@ -155,6 +162,7 @@ pub fn set_controls_locked(app: AppHandle, locked: bool) -> Result<(), CommandEr
         crate::window::set_controls_locked(&window, locked)
             .map_err(|error| CommandError::Window(error.to_string()))?;
     }
+    let _ = app.emit("controls-lock-state", locked);
     Ok(())
 }
 

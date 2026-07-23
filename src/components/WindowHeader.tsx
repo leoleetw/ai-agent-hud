@@ -16,12 +16,22 @@ export function WindowHeader(): React.ReactElement {
     });
     return () => unlisten?.();
   }, []);
+  // A click-through window can retain the browser's previous :hover state.
+  // Mark the document so transient overlays (notably reset-time details) are
+  // forcibly hidden as soon as controls are locked.
+  React.useEffect(() => {
+    document.documentElement.classList.toggle("controls-locked", locked);
+    return () => document.documentElement.classList.remove("controls-locked");
+  }, [locked]);
   // Explicit startDragging on mousedown: the data-tauri-drag-region attribute
   // proved unreliable here, so we drive the drag directly (uses the
   // core:window:allow-start-dragging permission).
   const handleDragStart = (event: React.MouseEvent): void => {
     if (locked || event.button !== 0) return;
-    void getCurrentWindow().startDragging();
+    document.dispatchEvent(new Event("hud-window-drag-start"));
+    void getCurrentWindow().startDragging().finally(() => {
+      document.dispatchEvent(new Event("hud-window-drag-end"));
+    });
   };
 
   // In locked mode the entire window is click-through, so the pin cannot be

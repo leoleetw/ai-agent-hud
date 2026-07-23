@@ -6,8 +6,13 @@
 //! The real implementation spawns the process; tests inject a
 //! [`FakeCodexServer`] via [`CodexAdapter::with_fake_server`].
 
-use std::{collections::HashMap, fs, path::{Path, PathBuf}, time::SystemTime};
 use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use chrono::{TimeZone, Utc};
 use serde::Deserialize;
@@ -652,7 +657,8 @@ async fn run_actor<T: JsonRpcTransport>(
                 if let Some(cached) = guard.cached.as_mut() {
                     merge_update(cached, params);
                     if let Ok(limits) = map_rate_limits(cached) {
-                        let snap = ProviderSnapshot::ready("codex", limits);
+                        let mut snap = ProviderSnapshot::ready("codex", limits);
+                        enrich_with_latest_session(&mut snap);
                         let _ = snapshot_tx.send(Some(Ok(snap)));
                     }
                 }
@@ -696,17 +702,32 @@ fn parse_snapshot(result: Value) -> Result<(RateLimitsResult, ProviderSnapshot),
         .into_rate_limits();
     let limits = map_rate_limits(&rate_limits)?;
     let mut snapshot = ProviderSnapshot::ready("codex", limits);
-    if let Some((model, used_tokens, context_window)) = latest_session_context() {
-        snapshot.current_model = Some(model);
-        snapshot.context_used_tokens = Some(used_tokens);
-        snapshot.context_window_tokens = Some(context_window);
-        snapshot.context_usage_percentage = Some((used_tokens as f64 / context_window as f64 * 100.0).min(100.0));
-    }
+    enrich_with_latest_session(&mut snapshot);
     Ok((rate_limits, snapshot))
 }
 
-fn latest_session_context() -> Option<(String, u64, u64)> {
-    let root = PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex").join("sessions");
+fn enrich_with_latest_session(snapshot: &mut ProviderSnapshot) {
+    let Some(context) = latest_session_context() else {
+        return;
+    };
+    snapshot.current_model = context.model;
+    if let Some((used_tokens, context_window)) = context.usage {
+        snapshot.context_used_tokens = Some(used_tokens);
+        snapshot.context_window_tokens = Some(context_window);
+        snapshot.context_usage_percentage =
+            Some((used_tokens as f64 / context_window as f64 * 100.0).min(100.0));
+    }
+}
+
+struct SessionContext {
+    model: Option<String>,
+    usage: Option<(u64, u64)>,
+}
+
+fn latest_session_context() -> Option<SessionContext> {
+    let root = PathBuf::from(std::env::var_os("USERPROFILE")?)
+        .join(".codex")
+        .join("sessions");
     let mut newest: Option<(SystemTime, PathBuf)> = None;
     collect_newest_session(&root, &mut newest);
     let (_, path) = newest?;
@@ -714,29 +735,48 @@ fn latest_session_context() -> Option<(String, u64, u64)> {
     let mut model = None;
     let mut usage = None;
     for line in contents.lines().rev() {
-        let value: Value = serde_json::from_str(line).ok()?;
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         if model.is_none() && value["type"] == "turn_context" {
             model = value["payload"]["model"].as_str().map(str::to_owned);
         }
         if usage.is_none() && value["type"] == "event_msg" {
             let info = &value["payload"]["info"];
-            usage = info["last_token_usage"]["total_tokens"].as_u64().zip(info["model_context_window"].as_u64());
+            usage = info["last_token_usage"]["total_tokens"]
+                .as_u64()
+                .zip(info["model_context_window"].as_u64());
         }
-        if let (Some(model), Some((used, window))) = (&model, usage) {
-            return Some((model.clone(), used, window));
+        if model.is_some() && usage.is_some() {
+            break;
         }
     }
-    None
+    if model.is_none() && usage.is_none() {
+        None
+    } else {
+        Some(SessionContext { model, usage })
+    }
 }
 
 fn collect_newest_session(dir: &Path, newest: &mut Option<(SystemTime, PathBuf)>) {
-    let Ok(entries) = fs::read_dir(dir) else { return; };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() { collect_newest_session(&path, newest); continue; }
-        if path.extension().and_then(|v| v.to_str()) != Some("jsonl") { continue; }
-        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else { continue; };
-        if newest.as_ref().is_none_or(|(time, _)| modified > *time) { *newest = Some((modified, path)); }
+        if path.is_dir() {
+            collect_newest_session(&path, newest);
+            continue;
+        }
+        if path.extension().and_then(|v| v.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
+            *newest = Some((modified, path));
+        }
     }
 }
 
